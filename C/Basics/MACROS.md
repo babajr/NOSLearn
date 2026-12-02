@@ -1,9 +1,5 @@
 # C Macros Interview Guide: Network Control & Data Plane
 
-Frequently asked C macro questions for protocol, control-plane and data-plane developer roles, each with a model answer and code you can write on a whiteboard.
-
-> Compile the snippets and puzzles yourself before relying on them. Examples assume GCC/Clang on a 64-bit (LP64) little-endian target unless stated.
-
 ## Table of contents
 
 1. [Fundamentals](#1-fundamentals)
