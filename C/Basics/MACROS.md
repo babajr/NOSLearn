@@ -1,143 +1,551 @@
-# C Macros Interview Guide: Network Control & Data Plane
+# C Macros Interview Guide
 
-## Table of contents
+# 1. Fundamentals
 
-1. [Fundamentals](#1-fundamentals)
-2. [Pitfalls and safe macro writing](#2-pitfalls-and-safe-macro-writing)
-3. [Utility macros you must be able to write](#3-utility-macros-you-must-be-able-to-write)
-4. [Bit manipulation and byte-order macros](#4-bit-manipulation-and-byte-order-macros)
-5. [Protocol and data-plane macros](#5-protocol-and-data-plane-macros)
-6. [Conditional compilation, include guards and variadic macros](#6-conditional-compilation-include-guards-and-variadic-macros)
-7. [Advanced macro techniques](#7-advanced-macro-techniques)
+## 1.1 What is a macro, and when is it expanded?
 
+A macro is a name defined for the C preprocessor. When the preprocessor
+encounters that name in a context where it is eligible for replacement,
+it substitutes the replacement-token sequence. This happens before the
+compiler performs normal C parsing, type checking, and code generation.
 
-## 1. Fundamentals
+``` c
+#define MAX_PORTS 64
 
-### Q1. What is a macro, and when is it expanded?
-
-A macro is pure text substitution done by the preprocessor before the compiler runs. It has no type, no scope, no address, and the compiler never sees its name. Expansion is rescanned until no macro names remain, except that a macro is never re-expanded inside its own expansion.
-
-### Q2. Object-like vs function-like macros?
-
-```c
-#define MAX_PORTS 64                /* object-like */
-#define MTU_OK(len) ((len) <= 1500) /* function-like: '(' must follow the name immediately */
+int port_count = MAX_PORTS;
 ```
 
-A function-like macro name not followed by `(` is left alone, so `MTU_OK` without arguments is not expanded.
+The compiler effectively receives:
 
-### Q3. Macro vs const vs enum vs static inline: when do you use which?
-
-| Feature | `#define` | `const` object | `enum` | `static inline` |
-| --- | --- | --- | --- | --- |
-| Type checking | none | yes | int-like | yes |
-| Visible in debugger | no (unless `-g3`) | yes | yes | yes |
-| Constant expression in C (array size, `case` label) | yes | no | yes | no |
-| Arguments evaluated once | no | n/a | n/a | yes |
-| Works for types and tokens | yes | no | no | no |
-
-Rule of thumb: use `enum` for related integer constants, `static inline` for logic, and macros only when you need token pasting, stringification, types as arguments, `__FILE__`/`__LINE__`, or guaranteed inlining in a hot path.
-
-### Q4. What do `#` and `##` do?
-
-`#x` turns the argument into a string literal. `a ## b` pastes two tokens into one.
-
-```c
-#define STR(x)        #x
-#define CAT(a, b)     a##b
-#define PROTO_NAME(p) proto_##p##_rx   /* PROTO_NAME(ospf) -> proto_ospf_rx */
+``` c
+int port_count = 64;
 ```
 
-### Q5. Why does `STR(VERSION)` sometimes print `"VERSION"` and not its value?
+A macro itself has no C type, object storage, address, or block scope.
+Its visibility is controlled by preprocessing order: from its `#define`
+until an applicable `#undef` or the end of the translation unit.
 
-Arguments next to `#` or `##` are not macro-expanded first. Use two levels so the argument is expanded before stringification:
+**Important nuance:** Macro expansion is not simply one global
+text-replacement pass. The preprocessor tokenizes input, expands
+eligible macro invocations, and rescans replacement lists according to
+the macro-replacement rules. A macro is not recursively expanded while
+it is disabled during its own expansion.
 
-```c
-#define STR_(x) #x
-#define STR(x)  STR_(x)
-#define VER 5
-STR_(VER)  /* "VER" */
-STR(VER)   /* "5"   */
+### Interview answer
+
+"A macro is a preprocessor definition. It is expanded before the
+compiler parses the C translation unit. Since expansion is token
+substitution rather than a function call, macros do not provide normal
+type checking, argument evaluation guarantees, or function scope."
+
+------------------------------------------------------------------------
+
+## 1.2 Object-like and function-like macros
+
+An object-like macro has no parameter list:
+
+``` c
+#define DEFAULT_MTU 1500
+#define RX_RING_SIZE 1024
 ```
 
-### Q6. Can a macro call itself recursively?
+A function-like macro has a parameter list. The opening parenthesis must
+immediately follow the macro name in the definition:
 
-No. A macro name found during its own expansion is not expanded again, so `#define foo foo + 1` yields `foo + 1`. Recursion needs tricks such as deferred expansion (used by macro libraries), which interviewers rarely expect.
-
-### Q7. Which predefined names should you know?
-
-`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`, `__STDC_VERSION__` (e.g. `201112L` for C11, `201710L` for C17) are standard. `__func__` is a predefined identifier (C99), not a macro. `__COUNTER__`, `__GNUC__` and `__attribute__` are compiler extensions.
-
-### Q8. Can `#if` use `sizeof` or enum constants?
-
-No. `#if` is evaluated by the preprocessor, which knows only integer constant expressions and macros. `sizeof`, casts and enum names are not understood (unknown identifiers become 0). Use `_Static_assert(sizeof(struct hdr) == 20, "hdr")` for those checks.
-
-### Q9. What happens if you redefine a macro?
-
-Redefining with an identical body is allowed. A different body is a constraint violation (compilers warn or error). Use `#undef` first when you really want to change it.
-
----
-
-## 2. Pitfalls and safe macro writing
-
-### Q1. Why must you parenthesize every macro argument and the whole expansion?
-
-Because substitution is textual, operator precedence is not preserved.
-
-```c
-#define SQUARE(x)  x * x
-SQUARE(a + 1)        /* a + 1 * a + 1  -> wrong */
-
-#define DOUBLE(x)  (x) * 2
-10 / DOUBLE(5)       /* 10 / (5) * 2 = 4, not 1 */
-
-#define SQUARE_OK(x) ((x) * (x))   /* correct */
+``` c
+#define MTU_VALID(len) ((len) <= DEFAULT_MTU)
 ```
 
-### Q2. What is the double-evaluation problem?
+Whitespace between the name and `(` changes the meaning:
 
-An argument that appears twice in the body is evaluated twice, so side effects repeat.
-
-```c
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
-int m = MAX(i++, j);   /* i can be incremented twice */
+``` c
+#define NOT_A_FUNCTION (x) ((x) + 1)
 ```
 
-Fix: use a `static inline` function, or on GCC/Clang a statement expression with temporaries:
+This defines an object-like macro named `NOT_A_FUNCTION`, whose
+replacement list starts with `(x)`. It does **not** define a
+function-like macro.
 
-```c
-#define MAX(a, b) ({ __typeof__(a) _a = (a); __typeof__(b) _b = (b); _a > _b ? _a : _b; })
+At a use site:
+
+``` c
+int a = MTU_VALID(1400); /* expands */
+int (*p)(int) = MTU_VALID; /* the token MTU_VALID is not invoked */
 ```
 
-Caveats to mention: statement expressions are a GNU extension, cannot be used in constant expressions, and `MAX(_a, _b)` would shadow the temporaries unless you use unique names.
+A function-like macro is invoked only when its name is followed by `(`
+as required by the preprocessing syntax.
 
-### Q3. Why wrap multi-statement macros in `do { ... } while (0)`?
+------------------------------------------------------------------------
 
-So the macro behaves as one statement that needs a trailing semicolon, including inside `if`/`else` without braces.
+## 1.3 Macro vs `const` vs `enum` vs `static inline`
 
-```c
-#define RESET_STATS(s)  memset((s), 0, sizeof(*(s))); (s)->ts = now()   /* BAD */
-if (flush) RESET_STATS(&st);   /* only memset is conditional */
+  ----------------------------------------------------------------------------------------------
+  Property                  `#define`      `const` object `enum`         `static inline`
+                                                          constant       function
+  ------------------------- -------------- -------------- -------------- -----------------------
+  C type checking           No             Yes            Integer        Yes
+                                                          constant       
 
-#define RESET_STATS(s) do { memset((s), 0, sizeof(*(s))); (s)->ts = now(); } while (0)
+  Has an object address     No             Yes, if an     No             Function has an address
+                                           object is                     
+                                           defined                       
+
+  Usable in `#if`           Yes, if        No             No             No
+                            integer-like                                 
+                            replacement                                  
+
+  Usable in an integer      Often, if      Generally no   Yes            No
+  constant expression       replacement is in C                          
+                            suitable                                     
+
+  Function-like argument    Can happen     Not applicable Not applicable Once per parameter
+  evaluation                multiple times                               evaluation
+
+  Can perform token         Yes            No             No             No
+  pasting/stringification                                                
+
+  Can accept a type token   Yes            No             No             Type is part of
+                                                                         declaration/signature
+  ----------------------------------------------------------------------------------------------
+
+Example:
+
+``` c
+enum {
+    MAX_VLAN_ID = 4094,
+    MAX_LAG_MEMBERS = 16
+};
+
+static inline unsigned int min_u(unsigned int a, unsigned int b)
+{
+    return (a < b) ? a : b;
+}
+
+#define STRINGIFY_RAW(x) #x
+#define STRINGIFY(x) STRINGIFY_RAW(x)
 ```
 
-### Q4. What is the dangling-else problem with `if`-based macros?
+**Practical rule:**
 
-```c
-#define LOG(msg)  if (debug) puts(msg)
-if (err) LOG("x"); else recover();   /* else binds to the if inside LOG */
+-   Use `enum` for related integer constants when an integer constant
+    expression is needed.
+-   Use `static inline` for ordinary logic that should be type-checked
+    and evaluate arguments once.
+-   Use `const` for typed read-only objects.
+-   Use macros when preprocessing itself is needed: conditional
+    compilation, stringification, token pasting, call-site metadata such
+    as `__LINE__`, or type-generic construction.
+
+Do not claim that macros are inherently faster. Modern compilers inline
+small functions when profitable.
+
+------------------------------------------------------------------------
+
+## 1.4 Stringification (`#`) and token pasting (`##`)
+
+### Stringification
+
+`#parameter` converts the argument's preprocessing-token spelling into a
+string literal. The argument is **not macro-expanded first**.
+
+``` c
+#define STR_RAW(x) #x
+#define STR(x) STR_RAW(x)
+
+#define VERSION 7
+
+const char *a = STR_RAW(VERSION); /* "VERSION" */
+const char *b = STR(VERSION);     /* "7" */
 ```
 
-`do { } while (0)` fixes it. A lighter form is `if (!debug) {} else puts(msg)`.
+Why two levels? The outer `STR` expands `VERSION` while substituting its
+argument into `STR_RAW`. The inner macro then stringifies the
+already-expanded token.
 
-### Q5. Should a macro end with a semicolon?
+### Token pasting
 
-No. `#define FOO(x) bar(x);` breaks `if (a) FOO(1); else ...` because the extra `;` ends the `if` early.
+`##` combines the tokens on its left and right into one preprocessing
+token:
 
-### Q6. How do you define a debug macro that compiles to nothing but still type-checks its arguments?
+``` c
+#define CAT_RAW(a, b) a##b
+#define CAT(a, b) CAT_RAW(a, b)
 
-```c
+#define PROTO_HANDLER(name) proto_##name##_rx
+
+int CAT(port_, 3);             /* int port_3; */
+void PROTO_HANDLER(ospf)(void); /* void proto_ospf_rx(void); */
+```
+
+The two-level `CAT` is useful when an argument must expand before being
+pasted:
+
+``` c
+#define INDEX 12
+int CAT(port_, INDEX); /* int port_12; */
+```
+
+A paste must form a valid preprocessing token. Otherwise the program is
+ill-formed and a diagnostic is required.
+
+**Interview trap:** Parameters adjacent to `#` or `##` are not
+macro-expanded before that operation. This explains why one-level
+stringification or concatenation can preserve the argument spelling
+rather than its macro value.
+
+------------------------------------------------------------------------
+
+## 1.5 Why does `STR(VERSION)` sometimes produce `"VERSION"`?
+
+Because direct stringification suppresses the normal argument expansion
+for that parameter.
+
+``` c
+#define STR1(x) #x
+#define STR2(x) STR1(x)
+#define VERSION 7
+
+STR1(VERSION) /* "VERSION" */
+STR2(VERSION) /* "7" */
+```
+
+This is a common interview test of whether you understand preprocessing
+order rather than memorizing syntax.
+
+------------------------------------------------------------------------
+
+## 1.6 Can a macro call itself recursively?
+
+A macro is not recursively expanded in the ordinary way. During its own
+replacement, the macro is disabled for expansion; a self-reference that
+remains in the replacement list is not repeatedly expanded as an
+infinite loop.
+
+``` c
+#define VALUE VALUE + 1
+
+int x = VALUE;
+```
+
+The result is effectively:
+
+``` c
+int x = VALUE + 1;
+```
+
+Unless a C identifier named `VALUE` exists, compilation fails. The
+preprocessor does not keep expanding it forever.
+
+Advanced macro libraries can use deferred-expansion techniques to
+simulate recursion, but that is specialized and difficult to maintain.
+
+------------------------------------------------------------------------
+
+## 1.7 Predefined identifiers and macros
+
+Common standard predefined macros include:
+
+  Name                 Meaning
+  -------------------- ----------------------------------------------
+  `__FILE__`           Current source file name as a string literal
+  `__LINE__`           Current source line number
+  `__DATE__`           Translation date string
+  `__TIME__`           Translation time string
+  `__STDC__`           Indicates an ISO C implementation
+  `__STDC_VERSION__`   C language-version macro when defined
+
+`__func__` is **not a macro**. It is a predefined identifier available
+inside a function (standardized in C99), behaving like a function-local
+static character array.
+
+``` c
+#include <stdio.h>
+
+#define TRACE_POINT() \
+    fprintf(stderr, "%s:%d: %s()\n", __FILE__, __LINE__, __func__)
+
+static void rx_packet_handler(void)
+{
+    TRACE_POINT();
+}
+```
+
+Compiler extensions include `__COUNTER__`, `__GNUC__`, `__attribute__`,
+and many `__builtin_*` functions. Do not describe extensions as ISO C
+features.
+
+------------------------------------------------------------------------
+
+## 1.8 Can `#if` use `sizeof` or enum constants?
+
+No. `#if` is evaluated by the preprocessor, before C types and objects
+are understood. It cannot evaluate `sizeof`, casts, or enum constants as
+C expressions.
+
+``` c
+#if sizeof(void *) == 8 /* invalid: sizeof is not available here */
+#endif
+
+enum { HEADER_LEN = 20 };
+#if HEADER_LEN == 20   /* HEADER_LEN is not a macro; treated as 0 */
+#endif
+```
+
+Use `_Static_assert` for a compile-time C-language check:
+
+``` c
+#include <stdint.h>
+
+struct ipv4_header_example {
+    uint8_t bytes[20];
+};
+
+_Static_assert(sizeof(struct ipv4_header_example) == 20,
+               "unexpected IPv4 header representation");
+```
+
+Use `#if` for configuration macros:
+
+``` c
+#define ENABLE_IPV6 1
+
+#if ENABLE_IPV6
+/* IPv6 implementation */
+#endif
+```
+
+------------------------------------------------------------------------
+
+## 1.9 What happens if a macro is redefined?
+
+A macro may be redefined without `#undef` only when the new definition
+is equivalent to the existing definition under the standard's
+macro-redefinition rules. A materially different redefinition requires a
+diagnostic.
+
+``` c
+#define RX_BURST 32
+#define RX_BURST 32 /* equivalent redefinition */
+
+#undef RX_BURST
+#define RX_BURST 64 /* deliberate replacement */
+```
+
+In shared headers, avoid casually redefining configuration macros. Use
+clear ownership and naming conventions.
+
+------------------------------------------------------------------------
+
+# 2. Pitfalls and safe macro writing
+
+## 2.1 Why parenthesize every parameter and the whole expansion?
+
+Macro substitution does not preserve the caller's intended operator
+precedence. Parentheses make the replacement behave like one expression.
+
+Bad:
+
+``` c
+#define SQUARE_BAD(x) x * x
+
+int a = SQUARE_BAD(2 + 3);
+/* expands to: 2 + 3 * 2 + 3 */
+/* result: 11, not 25 */
+```
+
+Correct:
+
+``` c
+#define SQUARE(x) ((x) * (x))
+
+int a = SQUARE(2 + 3); /* 25 */
+```
+
+Parenthesize the full replacement too:
+
+``` c
+#define DOUBLE_BAD(x) (x) * 2
+int a = 10 / DOUBLE_BAD(5); /* expands to 10 / (5) * 2 = 4 */
+
+#define DOUBLE(x) ((x) * 2)
+int b = 10 / DOUBLE(5); /* expands to 10 / ((5) * 2) = 1 */
+```
+
+**Important:** Parentheses solve precedence problems, not repeated
+evaluation.
+
+------------------------------------------------------------------------
+
+## 2.2 What is the double-evaluation problem?
+
+A macro parameter may appear more than once in the replacement list. The
+corresponding argument expression can therefore be evaluated more than
+once.
+
+``` c
+#define MAX(a, b) (((a) > (b)) ? (a) : (b))
+
+int i = 1;
+int j = 2;
+int m = MAX(i++, j++);
+```
+
+Expansion:
+
+``` c
+int m = (((i++) > (j++)) ? (i++) : (j++));
+```
+
+The condition increments both variables. Since `1 > 2` is false, the
+final `j++` is evaluated too. The result is `m == 3`, `i == 2`,
+`j == 4`.
+
+The expression is sequenced by the conditional operator, but the
+repeated side effect is still surprising and undesirable.
+
+### Preferred solution: inline function
+
+``` c
+static inline int max_int(int a, int b)
+{
+    return (a > b) ? a : b;
+}
+
+/* Each argument expression is evaluated once when passed. */
+int m = max_int(i++, j++);
+```
+
+### GNU C alternative: statement expression
+
+``` c
+#define GNU_MAX(a, b) ({                 \
+    __typeof__(a) _a = (a);              \
+    __typeof__(b) _b = (b);              \
+    _a > _b ? _a : _b;                   \
+})
+```
+
+This evaluates each argument once, but it is a **GNU C extension**, not
+ISO C. It also needs careful temporary naming and type compatibility
+consideration. For portable application code, prefer an inline function.
+
+------------------------------------------------------------------------
+
+## 2.3 Why use `do { ... } while (0)` for multi-statement macros?
+
+A multi-statement macro should behave syntactically like one statement
+and should be used with a trailing semicolon.
+
+Bad:
+
+``` c
+#define RESET_STATS_BAD(s) \
+    memset((s), 0, sizeof(*(s))); \
+    (s)->timestamp = get_time()
+
+if (flush)
+    RESET_STATS_BAD(&stats);
+else
+    recover();
+```
+
+Only the first statement is controlled by the `if`; the second statement
+is unconditional, and the `else` association can become invalid.
+
+Correct:
+
+``` c
+#define RESET_STATS(s) do {                         \
+    memset((s), 0, sizeof(*(s)));                   \
+    (s)->timestamp = get_time();                    \
+} while (0)
+
+if (flush)
+    RESET_STATS(&stats);
+else
+    recover();
+```
+
+The `do` body executes once. The `while (0)` makes the construct
+syntactically a single statement. The caller writes the semicolon.
+
+------------------------------------------------------------------------
+
+## 2.4 What is the dangling-`else` problem?
+
+A macro containing an unbraced `if` can capture an `else` belonging to
+the caller.
+
+``` c
+#define LOG_BAD(msg) if (debug_enabled) puts(msg)
+
+if (packet_error)
+    LOG_BAD("bad packet");
+else
+    recover();
+```
+
+After expansion, the `else` can bind to the inner `if (debug_enabled)`,
+not the caller's `if (packet_error)`.
+
+Use a `do { ... } while (0)` wrapper:
+
+``` c
+#define LOG_IF_DEBUG(msg) do {                    \
+    if (debug_enabled)                             \
+        puts(msg);                                 \
+} while (0)
+```
+
+------------------------------------------------------------------------
+
+## 2.5 Should a macro definition end with a semicolon?
+
+Normally, no. The call site should supply the semicolon.
+
+Bad:
+
+``` c
+#define HANDLE_PACKET() process_packet();
+
+if (ready)
+    HANDLE_PACKET()
+else
+    wait_for_packet();
+```
+
+The semicolon inside the macro terminates the `if` body before `else`.
+
+Good:
+
+``` c
+#define HANDLE_PACKET() do { process_packet(); } while (0)
+
+if (ready)
+    HANDLE_PACKET();
+else
+    wait_for_packet();
+```
+
+For an expression-like macro, do not append a statement semicolon:
+
+``` c
+#define IS_VALID_PORT(p) ((p) < 64)
+if (IS_VALID_PORT(port))
+    ...
+```
+
+------------------------------------------------------------------------
+
+## 2.6 How can a disabled debug macro still type-check its arguments?
+
+Sometimes a project wants debug statements compiled out while still
+detecting invalid format strings and argument types.
+
+``` c
+#include <stdio.h>
+
 #ifdef DEBUG
 #define DBG(...) fprintf(stderr, __VA_ARGS__)
 #else
@@ -145,672 +553,2304 @@ No. `#define FOO(x) bar(x);` breaks `if (a) FOO(1); else ...` because the extra 
 #endif
 ```
 
-The compiler removes the dead branch but still checks the format string and arguments.
+The `if (0)` branch is not executed, but the compiler still parses and
+type-checks it. The compiler generally removes the dead code.
 
-### Q7. What goes wrong with commas in macro arguments?
+Trade-off: arguments are still subject to compile-time checking, but
+they are not evaluated at runtime. Do not rely on this technique to
+validate arbitrary expressions with unusual compile-time constraints.
 
-The preprocessor splits arguments on top-level commas outside parentheses. `FOO(int a, b)` passes two arguments. Initializer lists such as `{1, 2}` split too, because braces do not protect commas. Wrap the argument in parentheses or take `...` and forward `__VA_ARGS__`.
+A simpler fully erased macro is:
 
-### Q8. Why is hidden control flow inside macros discouraged?
-
-A macro containing `return`, `goto` or `break` hides exits from the reader and from static analyzers, and `break` binds to whichever loop the caller is in. Error-check helpers like `CHECK(rc)` that `return` are common in real code, so be ready to defend them as a team convention and show the `do/while(0)` form.
-
-### Q9. What is macro hygiene?
-
-A macro should not capture or clobber caller names. Use unique temporaries, never rely on a variable the caller must have, and evaluate each argument at most once.
-
----
-
-## 3. Utility macros you must be able to write
-
-### Q1. Write `ARRAY_SIZE`. What is the trap?
-
-```c
-#define ARRAY_SIZE(a)  (sizeof(a) / sizeof((a)[0]))
+``` c
+#define DBG_DISABLED(...) ((void)0)
 ```
 
-If `a` is a pointer (e.g. a function parameter declared `int a[]`), `sizeof(a)` is the pointer size and the result is silently wrong. The Linux kernel version adds a compile-time check that `a` is an array, not a pointer.
+That form does not type-check the arguments because they disappear from
+the translation unit.
 
-### Q2. Write `offsetof` without the library.
+------------------------------------------------------------------------
 
-```c
-#define my_offsetof(type, member)  ((size_t)&(((type *)0)->member))
+## 2.7 What happens to commas in macro arguments?
+
+The preprocessor separates macro arguments at commas that are not
+protected by parentheses. Braces do **not** protect commas.
+
+``` c
+#define ONE_ARG(x) consume(x)
+
+ONE_ARG((struct pair){1, 2}); /* the outer parentheses protect the comma */
 ```
 
-It takes the address of a member of a struct placed at address 0. Strictly this is undefined behavior; production code uses `__builtin_offsetof(type, member)`, which `<stddef.h>` provides as `offsetof`.
+This is problematic:
 
-### Q3. Write `container_of`. Where is it used?
+``` c
+ONE_ARG((struct pair){1, 2}) /* compound literal's braces alone do not group arguments */
+```
 
-It recovers the enclosing struct from a pointer to one of its members. It is the basis of intrusive lists in kernels, routers and data-plane code: a route, session or flow entry embeds a `list_head` or hash node, and the walker gets back to the entry.
+The macro invocation's argument parser sees the comma between `1` and
+`2` unless the entire expression is enclosed in an additional
+parenthesized group.
 
-```c
+For a variadic macro:
+
+``` c
+#define LOG_VALUES(fmt, ...) \
+    fprintf(stderr, (fmt), __VA_ARGS__)
+```
+
+The variadic part can accept multiple comma-separated arguments. Empty
+variadic arguments need separate consideration; see the variadic
+section.
+
+------------------------------------------------------------------------
+
+## 2.8 Why is hidden control flow in macros discouraged?
+
+A macro containing `return`, `goto`, or `break` can unexpectedly change
+control flow at the call site.
+
+``` c
+#define CHECK_OR_RETURN(cond) do { \
+    if (!(cond))                  \
+        return -1;                \
+} while (0)
+```
+
+This can be an accepted project convention, but the caller must know
+that the macro exits the current function. A `break` inside a macro may
+break the caller's loop, not an imagined loop belonging to the macro.
+
+For packet-processing code, explicit error paths are often easier to
+review:
+
+``` c
+if (packet_len < minimum_len)
+    return PARSE_TRUNCATED;
+```
+
+Use control-flow macros only when their behavior is obvious, documented,
+and consistent with project conventions.
+
+------------------------------------------------------------------------
+
+## 2.9 What is macro hygiene?
+
+Macro hygiene means avoiding accidental interference with identifiers
+and expressions at the call site.
+
+Problems include:
+
+-   A temporary variable name colliding with a caller variable.
+-   Evaluating a parameter multiple times.
+-   Requiring undocumented caller variables.
+-   Introducing surprising declarations or control flow.
+-   Changing the meaning of an expression because of missing
+    parentheses.
+
+Bad:
+
+``` c
+#define UPDATE(x) do { int tmp = (x); use(tmp); } while (0)
+```
+
+If the caller has a conflicting declaration context or the macro is
+nested in an unexpected way, `tmp` can be troublesome. A unique
+generated name can reduce collisions, but does not make every macro
+hygienic.
+
+Prefer inline functions for normal logic.
+
+------------------------------------------------------------------------
+
+# 3. Utility macros you should be able to write
+
+## 3.1 `ARRAY_SIZE`: how do you get the number of elements?
+
+``` c
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+int ports[] = {1, 2, 3, 4};
+size_t count = ARRAY_SIZE(ports); /* 4 */
+```
+
+`sizeof(array)` gives the size in bytes of the whole array.
+`sizeof(array[0])` gives the size of one element. Their quotient is the
+number of elements.
+
+### The trap: array parameters decay to pointers
+
+``` c
+void process_ports(int ports[10])
+{
+    size_t n = ARRAY_SIZE(ports); /* WRONG: ports is a pointer here */
+}
+```
+
+In a function parameter declaration, `int ports[10]` is adjusted to
+`int *ports`. `sizeof(ports)` is therefore the size of a pointer, not
+the original array.
+
+Pass the count explicitly:
+
+``` c
+void process_ports(const int *ports, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        process_one_port(ports[i]);
+}
+```
+
+Some compilers and projects provide compile-time diagnostics for passing
+a pointer to `ARRAY_SIZE`; these are compiler-specific techniques, not a
+portable property of the simple macro.
+
+------------------------------------------------------------------------
+
+## 3.2 What is `offsetof`?
+
+`offsetof(type, member)` returns the byte offset of a structure member
+from the beginning of the structure. It is provided by `<stddef.h>`.
+
+``` c
+#include <stddef.h>
+#include <stdint.h>
+
+struct ethernet_header {
+    uint8_t  dst[6];
+    uint8_t  src[6];
+    uint16_t ether_type;
+};
+
+size_t type_offset = offsetof(struct ethernet_header, ether_type); /* commonly 12 */
+```
+
+It is useful for layout inspection, serialization code, and checking
+whether a packet buffer contains enough bytes to reach a field.
+
+Do **not** hand-write the traditional null-pointer-member-address
+expression as though it were portable ISO C:
+
+``` c
+#define MY_OFFSETOF(type, member) \
+    ((size_t)&(((type *)0)->member))
+```
+
+That expression has portability and language-lawyer concerns. Use the
+standard `offsetof` macro.
+
+------------------------------------------------------------------------
+
+## 3.3 What is `container_of`, and where is it used?
+
+`container_of` recovers a pointer to an enclosing structure when given a
+pointer to one of its members. It is widely used by intrusive linked
+lists and kernel-style data structures.
+
+``` c
+#include <stddef.h>
+#include <stdint.h>
+
+struct list_node {
+    struct list_node *next;
+    struct list_node *prev;
+};
+
+struct route_entry {
+    uint32_t prefix;
+    uint8_t  prefix_len;
+    struct list_node link;
+};
+
 #define container_of(ptr, type, member) \
     ((type *)((char *)(ptr) - offsetof(type, member)))
 
-struct route {
-    uint32_t prefix;
-    uint8_t  plen;
-    struct list_node link;      /* embedded node */
-};
+void handle_route_node(struct list_node *node)
+{
+    struct route_entry *route =
+        container_of(node, struct route_entry, link);
 
-struct route *r = container_of(node_ptr, struct route, link);
+    /* route->prefix and route->prefix_len are now accessible */
+}
 ```
 
-The kernel version also assigns `ptr` to a temporary of the member's type first, so passing the wrong pointer type produces a compile warning:
+### Intuition
 
-```c
-#define container_of(ptr, type, member) ({ \
-    const __typeof__(((type *)0)->member) *__mptr = (ptr); \
-    (type *)((char *)__mptr - offsetof(type, member)); })
+1.  The member is embedded inside the larger object.
+2.  `offsetof(type, member)` tells us how far that member is from the
+    object's start.
+3.  Subtracting that offset from the member address gives the enclosing
+    object's address.
+
+### Networking use cases
+
+-   Route entries embedding list links.
+-   Neighbor entries embedded in hash buckets.
+-   Session or flow entries embedded in timer-wheel nodes.
+-   Interface objects embedded in management lists.
+
+### Caveats
+
+-   `ptr` must really point to the specified member of a live object.
+-   The type and member must match.
+-   The simple macro does not provide strong compile-time type checking.
+-   Linux's implementation uses GNU C features such as `typeof` and
+    compile-time type checks; do not present that implementation as
+    portable ISO C.
+
+------------------------------------------------------------------------
+
+## 3.4 `MIN`, `MAX`, and `CLAMP`
+
+A basic expression macro is:
+
+``` c
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define CLAMP(v, lo, hi) MIN(MAX((v), (lo)), (hi))
 ```
 
-### Q4. `MIN`/`MAX`/`CLAMP` safely?
+These parenthesize arguments and results, but may evaluate an argument
+more than once.
 
-See the statement-expression form in [section 2](#2-pitfalls-and-safe-macro-writing). For constants (array sizes, static initializers) only the plain ternary form works.
-
-### Q5. Alignment macros: `ALIGN_UP`, `ALIGN_DOWN`, `IS_ALIGNED`.
-
-```c
-#define ALIGN_UP(x, a)    (((x) + ((a) - 1)) & ~((a) - 1))   /* a must be a power of 2 */
-#define ALIGN_DOWN(x, a)  ((x) & ~((a) - 1))
-#define IS_ALIGNED(x, a)  (((x) & ((a) - 1)) == 0)
-#define IS_POWER_OF_2(n)  ((n) != 0 && (((n) & ((n) - 1)) == 0))
+``` c
+int result = MAX(i++, j); /* unsafe if i++ is evaluated more than once */
 ```
 
-Gotcha: if `x` is 64-bit and `a` is a 32-bit unsigned, `~((a) - 1)` is computed in 32 bits and clears the upper half of `x`. Cast the mask to the type of `x`.
+For ordinary C code, use type-specific inline functions:
 
-### Q6. `DIV_ROUND_UP`, `SWAP`, `UNUSED`.
+``` c
+static inline unsigned int
+max_u32(unsigned int a, unsigned int b)
+{
+    return a > b ? a : b;
+}
 
-```c
-#define DIV_ROUND_UP(n, d)  (((n) + (d) - 1) / (d))   /* e.g. bytes -> 32-bit words */
-#define SWAP(a, b)  do { __typeof__(a) _t = (a); (a) = (b); (b) = _t; } while (0)
-#define UNUSED(x)   ((void)(x))
+static inline unsigned int
+clamp_u32(unsigned int value, unsigned int low, unsigned int high)
+{
+    return value < low ? low : (value > high ? high : value);
+}
 ```
 
-### Q7. Why is the XOR swap `a ^= b; b ^= a; a ^= b;` a bad macro?
+Define and document the behavior when `low > high`; do not leave that
+contract ambiguous.
 
-It breaks when `a` and `b` are the same object (the value becomes 0), is no faster on modern compilers, and is harder to read.
+------------------------------------------------------------------------
 
----
+## 3.5 Alignment macros: `ALIGN_UP`, `ALIGN_DOWN`, `IS_ALIGNED`
 
-## 4. Bit manipulation and byte-order macros
+For a positive power-of-two alignment `a`, the common bit-mask formulas
+are:
 
-### Q1. Write the standard set/clear/toggle/test macros.
-
-```c
-#define BIT(n)            (1UL << (n))
-#define SET_BIT(x, n)     ((x) |=  BIT(n))
-#define CLR_BIT(x, n)     ((x) &= ~BIT(n))
-#define TOGGLE_BIT(x, n)  ((x) ^=  BIT(n))
-#define TEST_BIT(x, n)    (((x) >> (n)) & 1UL)
+``` c
+#define ALIGN_DOWN(x, a) ((x) & ~((a) - 1))
+#define ALIGN_UP(x, a)   (((x) + ((a) - 1)) & ~((a) - 1))
+#define IS_ALIGNED(x, a) (((x) & ((a) - 1)) == 0)
 ```
 
-Pitfall: `1 << 31` on a 32-bit `int` is signed overflow (undefined). Use `1U`, `1UL` or `1ULL` to match the width of the target.
+Example with 64-byte cache-line alignment:
 
-### Q2. Write a mask for bits `l` through `h` (`GENMASK`) and field get/set macros.
+``` c
+size_t bytes = 70;
 
-```c
-#define GENMASK(h, l)  (((~0UL) << (l)) & (~0UL >> (BITS_PER_LONG - 1 - (h))))
-#define FIELD_GET(mask, reg)       (((reg) & (mask)) >> __builtin_ctzl(mask))
-#define FIELD_PREP(mask, val)      (((val) << __builtin_ctzl(mask)) & (mask))
+size_t down = ALIGN_DOWN(bytes, 64); /* 64 */
+size_t up   = ALIGN_UP(bytes, 64);   /* 128 */
 ```
 
-`BITS_PER_LONG` is `sizeof(long) * 8` (64 on LP64). Example: the IPv4 first byte is `version(4) | IHL(4)`, so `ver = (b >> 4) & 0xF; ihl = b & 0xF;` and the header length in bytes is `ihl * 4`.
+### Why does the formula work?
 
-### Q3. How do you build and apply a prefix mask for a /len route?
+A power-of-two alignment has a binary representation with one set bit.
+Subtracting one produces low-order one bits. Clearing those low bits
+rounds down; adding `a - 1` before clearing rounds up.
 
-```c
-#define PLEN_TO_MASK(len)   ((len) == 0 ? 0u : (0xFFFFFFFFu << (32 - (len))))
-#define IN_PREFIX(ip, net, len)  (((ip) & PLEN_TO_MASK(len)) == ((net) & PLEN_TO_MASK(len)))
+### Preconditions and hazards
+
+-   `a` must be nonzero and a power of two.
+-   `ALIGN_UP` can overflow when `x + a - 1` exceeds the type's maximum.
+-   The types of `x` and `a` matter. Integer promotions and complement
+    operations can create an unexpectedly narrow mask.
+-   Evaluate side-effecting arguments only once; these simple macros do
+    not guarantee that.
+
+A reusable power-of-two test:
+
+``` c
+#define IS_POWER_OF_2(n) \
+    ((n) != 0 && (((n) & ((n) - 1)) == 0))
 ```
 
-The `len == 0` special case matters: shifting a 32-bit value by 32 is undefined. All values here are in host byte order; convert first.
+This also evaluates `n` more than once. Use a function if `n` can have
+side effects.
 
-### Q4. What is the difference between `htons`, `htonl`, `ntohs`, `ntohl`, and why do protocol developers care?
+------------------------------------------------------------------------
 
-Network byte order is big-endian. On little-endian CPUs (x86, most ARM) the functions swap bytes; on big-endian CPUs they are no-ops. Every multi-byte header field (EtherType, IP length, TCP ports, sequence numbers, OSPF/BGP lengths) must be converted when read from or written to a packet. Forgetting it gives values like port 80 appearing as 20480.
+## 3.6 `DIV_ROUND_UP`, `SWAP`, and `UNUSED`
 
-### Q5. Write your own byte-swap macros and a compile-time endianness check.
+### Division rounded up
 
-```c
-#define BSWAP16(x)  ((uint16_t)((((x) & 0x00FFu) << 8) | (((x) & 0xFF00u) >> 8)))
-#define BSWAP32(x)  ((uint32_t)((((x) & 0x000000FFu) << 24) | (((x) & 0x0000FF00u) << 8) | \
-                                (((x) & 0x00FF0000u) >> 8)  | (((x) & 0xFF000000u) >> 24)))
+``` c
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+```
 
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#  define HTONS(x) BSWAP16(x)
+For positive integers and nonzero divisor:
+
+``` c
+size_t bytes = 1501;
+size_t words = DIV_ROUND_UP(bytes, 4); /* 376 */
+```
+
+This formula can overflow in `n + d - 1`, and it assumes a nonzero
+divisor. A safer unsigned formulation is often:
+
+``` c
+static inline size_t div_round_up_size(size_t n, size_t d)
+{
+    return n / d + (n % d != 0);
+}
+```
+
+The function still needs a defined policy for `d == 0`.
+
+### Swap
+
+GNU C version:
+
+``` c
+#define GNU_SWAP(a, b) do {          \
+    __typeof__(a) tmp_ = (a);        \
+    (a) = (b);                       \
+    (b) = tmp_;                      \
+} while (0)
+```
+
+This is not ISO C because `__typeof__` is an extension. It also requires
+assignable, compatible operands.
+
+Portable type-specific function:
+
+``` c
+static inline void swap_u32(uint32_t *a, uint32_t *b)
+{
+    uint32_t tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+```
+
+### Marking a parameter as intentionally unused
+
+``` c
+#define UNUSED(x) ((void)(x))
+
+static void callback(int event, void *context)
+{
+    UNUSED(context);
+    handle_event(event);
+}
+```
+
+This is a conventional expression that tells the compiler the parameter
+is intentionally referenced. Some compilers also provide unused
+attributes.
+
+------------------------------------------------------------------------
+
+## 3.7 Why is XOR swap usually a bad idea?
+
+``` c
+a ^= b;
+b ^= a;
+a ^= b;
+```
+
+It fails if `a` and `b` alias the same object: the value becomes zero.
+It is also less readable and offers no reliable performance advantage
+over a temporary variable. Use a temporary variable or a typed helper
+function.
+
+------------------------------------------------------------------------
+
+# 4. Bit manipulation and byte-order macros
+
+## 4.1 Set, clear, toggle, and test a bit
+
+For an unsigned register or bit field:
+
+``` c
+#define BIT_U32(n)       (UINT32_C(1) << (n))
+#define SET_BIT(x, n)    ((x) |= BIT_U32(n))
+#define CLEAR_BIT(x, n)  ((x) &= ~BIT_U32(n))
+#define TOGGLE_BIT(x, n) ((x) ^= BIT_U32(n))
+#define TEST_BIT(x, n)   (((x) & BIT_U32(n)) != 0)
+```
+
+Example:
+
+``` c
+uint32_t flags = 0;
+
+SET_BIT(flags, 3);       /* set bit 3 */
+if (TEST_BIT(flags, 3))  /* true */
+    puts("enabled");
+
+CLEAR_BIT(flags, 3);     /* clear bit 3 */
+TOGGLE_BIT(flags, 1);    /* invert bit 1 */
+```
+
+### Why unsigned constants matter
+
+A signed `1 << 31` can invoke undefined behavior on a 32-bit `int`
+because the result is not representable as a positive signed `int`. Use
+an unsigned constant of a sufficient width.
+
+### Preconditions
+
+-   `n` must be less than the width of the left operand.
+-   `x` should be an unsigned integer type for register masks.
+-   The update macros evaluate `x` as an lvalue and may evaluate it more
+    than once. Do not pass an expression such as `array[i++]`.
+
+For a 64-bit mask:
+
+``` c
+#define BIT_U64(n) (UINT64_C(1) << (n))
+```
+
+------------------------------------------------------------------------
+
+## 4.2 Generate a mask for bits `h` down to `l`
+
+A bit-range mask has ones in the inclusive range `[h:l]`.
+
+For example, bits `[7:4]`:
+
+``` text
+1111 0000 = 0xF0
+```
+
+A common Linux-style `GENMASK` implementation depends on machine-word
+width and compiler conventions. A simple 32-bit helper can be clearer:
+
+``` c
+#include <stdint.h>
+
+static inline uint32_t genmask32(unsigned int high, unsigned int low)
+{
+    if (high >= 32 || low > high)
+        return 0; /* chosen error policy; another API may assert */
+
+    unsigned int width = high - low + 1;
+
+    if (width == 32)
+        return UINT32_MAX;
+
+    return ((UINT32_C(1) << width) - 1) << low;
+}
+```
+
+The special case for width 32 avoids shifting a 32-bit value by 32.
+
+Example:
+
+``` c
+uint32_t mask = genmask32(7, 4); /* 0x000000F0 */
+```
+
+------------------------------------------------------------------------
+
+## 4.3 Extract and prepare a field
+
+Suppose a 32-bit hardware register contains:
+
+``` text
+bits 7:4 = queue ID
+bits 3:0 = traffic class
+```
+
+For a contiguous, nonzero mask:
+
+``` c
+#define FIELD_GET(mask, reg) \
+    (((reg) & (mask)) >> __builtin_ctz(mask))
+
+#define FIELD_PREP(mask, value) \
+    (((value) << __builtin_ctz(mask)) & (mask))
+```
+
+These use the GCC/Clang builtin `__builtin_ctz`, which is undefined for
+a zero argument. They also assume a suitable integer type and a
+contiguous mask.
+
+A portable, explicit example for a known field is often easier to audit:
+
+``` c
+#define QUEUE_ID_MASK  UINT32_C(0x000000F0)
+#define QUEUE_ID_SHIFT 4
+
+uint32_t queue_id = (reg & QUEUE_ID_MASK) >> QUEUE_ID_SHIFT;
+uint32_t new_reg = (reg & ~QUEUE_ID_MASK) |
+                   ((new_queue_id << QUEUE_ID_SHIFT) & QUEUE_ID_MASK);
+```
+
+For hardware register programming, verify the register width, reserved
+bits, access semantics, and required ordering from the device
+documentation.
+
+------------------------------------------------------------------------
+
+## 4.4 Build and apply an IPv4 prefix mask
+
+For an IPv4 prefix length `plen` in the range 0 through 32:
+
+``` c
+#include <stdint.h>
+
+static inline uint32_t ipv4_prefix_mask(unsigned int plen)
+{
+    if (plen == 0)
+        return 0;
+
+    if (plen >= 32)
+        return UINT32_MAX;
+
+    return UINT32_MAX << (32 - plen);
+}
+```
+
+Example:
+
+``` c
+uint32_t mask = ipv4_prefix_mask(24); /* 0xFFFFFF00 */
+```
+
+A `/0` route matches every IPv4 address, so its mask is zero. The
+explicit `/0` case avoids shifting by 32.
+
+Prefix comparison:
+
+``` c
+static inline int ipv4_in_prefix(uint32_t ip,
+                                 uint32_t network,
+                                 unsigned int plen)
+{
+    uint32_t mask = ipv4_prefix_mask(plen);
+    return (ip & mask) == (network & mask);
+}
+```
+
+**Byte-order contract:** This example expects `ip` and `network` to be
+represented as host-order 32-bit values. If values are loaded from
+packet headers, convert them with `ntohl()` before applying this
+arithmetic, or define a consistent network-order-aware implementation.
+
+------------------------------------------------------------------------
+
+## 4.5 `htons`, `htonl`, `ntohs`, and `ntohl`
+
+Network byte order is big-endian. These functions convert between host
+byte order and network byte order:
+
+  Function   Meaning
+  ---------- -------------------------
+  `htons`    Host to network, 16-bit
+  `htonl`    Host to network, 32-bit
+  `ntohs`    Network to host, 16-bit
+  `ntohl`    Network to host, 32-bit
+
+They are declared by the platform networking headers, commonly
+`<arpa/inet.h>` on POSIX systems.
+
+Example:
+
+``` c
+#include <arpa/inet.h>
+#include <stdint.h>
+
+uint16_t host_port = 4789;
+uint16_t wire_port = htons(host_port);
+
+/* Later, after reading the field from a packet: */
+uint16_t parsed_port = ntohs(wire_port);
+```
+
+On a little-endian host, conversion changes the byte representation. On
+a big-endian host, it is normally a no-op.
+
+For example, the 16-bit numeric value `0x1234` is represented in memory
+as:
+
+-   Big-endian: `12 34`
+-   Little-endian: `34 12`
+
+The conversion functions are important because packet fields are defined
+in network byte order, while normal host arithmetic expects host-order
+values.
+
+------------------------------------------------------------------------
+
+## 4.6 Byte-swap macros and endianness checks
+
+A 16-bit byte swap:
+
+``` c
+#define BSWAP16(x) ((uint16_t)( \
+    ((((uint16_t)(x)) & UINT16_C(0x00FF)) << 8) | \
+    ((((uint16_t)(x)) & UINT16_C(0xFF00)) >> 8)))
+```
+
+For production code, prefer compiler built-ins when available:
+
+``` c
+uint16_t swapped = __builtin_bswap16(value); /* GCC/Clang extension */
+```
+
+A macro may evaluate its argument more than once unless carefully
+written. Do not call `BSWAP16(i++)`.
+
+Compiler-specific compile-time endianness macros can be used when
+supported:
+
+``` c
+#if defined(__BYTE_ORDER__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    /* compiler reports little-endian target */
+#elif defined(__BYTE_ORDER__) && \
+      (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    /* compiler reports big-endian target */
 #else
-#  define HTONS(x) (x)
+    /* unknown or unsupported compiler configuration */
 #endif
 ```
 
-Upper-case macro versions work in constant expressions (static initializers, `case` labels), which the library functions do not. Note that the argument is evaluated several times, so never pass `i++`. Production code uses `__builtin_bswap16/32/64`.
+Do not silently assume that every compiler defines these macros.
 
-### Q6. Runtime endianness check without a macro?
+### Runtime endianness inspection
 
-```c
-uint16_t v = 1;
-int little = *(uint8_t *)&v == 1;
+``` c
+#include <stdint.h>
+
+uint16_t value = 1;
+int is_little_endian = (*(const uint8_t *)&value == 1);
 ```
 
-### Q7. Why do networking codebases mark fields with types like `__be16` / `__be32`?
+This inspects the first byte of the object's representation. It is a
+runtime test, not a replacement for protocol byte-order conversion.
 
-They are typedefs (sparse annotations in Linux) that mark a value as big-endian so static checkers flag arithmetic or comparison on unconverted values. Expect a follow-up asking how you would compare a port read from a packet with a configured constant: convert the constant once with `htons` and compare in network order.
+------------------------------------------------------------------------
 
-### Q8. Extract the TCP flags and check SYN-only.
+## 4.7 What do `__be16` and `__be32` mean?
 
-```c
+Linux code uses annotations such as `__be16` and `__be32` to communicate
+that a value is stored in big-endian (network) byte order. In Linux,
+Sparse can use these annotations to identify incorrect mixing of
+host-order and network-order values.
+
+Conceptual example:
+
+``` c
+/* Conceptual Linux-style types; exact definitions come from kernel headers. */
+__be16 wire_port;
+u16 host_port = ntohs(wire_port);
+```
+
+The key idea is to make byte-order boundaries visible in code review and
+static analysis.
+
+**Interview follow-up:** To compare a packet port against a configured
+host-order port, either convert the packet field to host order and
+compare host-order values, or convert the configured value to network
+order and compare in network order. Be consistent.
+
+------------------------------------------------------------------------
+
+## 4.8 Extract TCP flags and check for SYN-only
+
+TCP flags are bit fields. A check for SYN set and FIN/RST/ACK clear can
+be written:
+
+``` c
 #define TCP_FIN 0x01
 #define TCP_SYN 0x02
 #define TCP_RST 0x04
 #define TCP_ACK 0x10
-#define IS_SYN_ONLY(f)  (((f) & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN)
+
+#define TCP_SYN_ONLY(flags) \
+    (((flags) & (TCP_FIN | TCP_SYN | TCP_RST | TCP_ACK)) == TCP_SYN)
 ```
 
-### Q9. Count the set bits / find the first set bit quickly?
+This checks only the four named flags. It does **not** reject other TCP
+flag bits such as PSH, URG, ECE, or CWR. If the requirement is truly
+"SYN is the only flag bit set," compare against the complete flag mask
+for the header format being parsed:
 
-`__builtin_popcount`, `__builtin_ctz`, `__builtin_clz` map to single CPU instructions. They are undefined for an argument of 0 for `ctz`/`clz`, so guard the zero case.
+``` c
+#define TCP_FLAGS_MASK 0x3F /* classic six low-order flags only */
+#define TCP_SYN_IS_ONLY_CLASSIC(flags) \
+    (((flags) & TCP_FLAGS_MASK) == TCP_SYN)
+```
 
----
+For modern TCP headers, account for NS and the data-offset/reserved
+layout as specified by the relevant protocol definition. State exactly
+which flag set your check covers.
 
-## 5. Protocol and data-plane macros
+------------------------------------------------------------------------
 
-### Q1. How do you overlay a header struct on packet bytes safely?
+## 4.9 Count set bits and find the first set bit
 
-Define the struct packed so the compiler adds no padding, and static-assert its size.
+GCC and Clang provide built-ins:
 
-```c
-#define PACKED  __attribute__((packed))
+``` c
+unsigned int count = __builtin_popcount(value);
+unsigned int first = __builtin_ctz(value);
+unsigned int leading = __builtin_clz(value);
+```
 
-struct ipv4_hdr {
-    uint8_t  ver_ihl;
+-   `popcount`: number of one bits.
+-   `ctz`: number of trailing zero bits.
+-   `clz`: number of leading zero bits.
+
+**Critical:** `__builtin_ctz(0)` and `__builtin_clz(0)` have undefined
+behavior. Guard zero:
+
+``` c
+if (value != 0) {
+    unsigned int first_set_bit = (unsigned int)__builtin_ctz(value);
+    /* use first_set_bit */
+}
+```
+
+Use the builtin whose argument width matches the intended operation
+(`popcount`, `popcountl`, `popcountll`, etc., as supported by the
+compiler).
+
+------------------------------------------------------------------------
+
+# 5. Protocol and data-plane macros
+
+## 5.1 Can you safely overlay a C structure on packet bytes?
+
+A common pattern is to define a structure corresponding to a wire
+header. However, simply casting an arbitrary byte pointer to a structure
+pointer is not automatically safe.
+
+Potential problems:
+
+-   The buffer may be shorter than the header.
+-   The pointer may not satisfy the structure's alignment.
+-   The compiler may insert padding.
+-   The structure's integer fields are in network byte order.
+-   Accessing an object through an incompatible lvalue can raise
+    effective-type/aliasing concerns.
+-   Packed structures and attributes are compiler-specific.
+
+Example layout declaration:
+
+``` c
+#include <stdint.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define PACKED __attribute__((packed))
+#else
+#define PACKED /* no portable packed-structure equivalent */
+#endif
+
+struct ipv4_wire_header {
+    uint8_t  version_ihl;
     uint8_t  tos;
-    uint16_t tot_len;     /* network order */
-    uint16_t id;
-    uint16_t frag_off;
+    uint16_t total_length; /* network byte order */
+    uint16_t identification;
+    uint16_t fragment_offset;
     uint8_t  ttl;
-    uint8_t  proto;
-    uint16_t csum;
-    uint32_t saddr;
-    uint32_t daddr;
+    uint8_t  protocol;
+    uint16_t checksum;
+    uint32_t source_address;
+    uint32_t destination_address;
 } PACKED;
 
-_Static_assert(sizeof(struct ipv4_hdr) == 20, "ipv4_hdr size");
+_Static_assert(sizeof(struct ipv4_wire_header) == 20,
+               "IPv4 base header must be 20 bytes");
 ```
 
-Follow-ups: packed structs can cause unaligned loads (fine on x86, a fault or slow path on some ARM/MIPS targets), and C bit-fields have implementation-defined order, so mask and shift for portable wire formats.
+The `PACKED` attribute is a compiler extension. A packed structure can
+result in unaligned member accesses. Some CPUs tolerate them; others may
+trap or require slower generated code.
 
-### Q2. What are `likely` and `unlikely`?
+### Safer parsing pattern
 
-They hint branch prediction and code layout so the hot path falls through. Typical for error handling in packet loops.
+For portable parsing, validate the available length and copy fields into
+aligned local objects:
 
-```c
-#define likely(x)    __builtin_expect(!!(x), 1)
-#define unlikely(x)  __builtin_expect(!!(x), 0)
+``` c
+#include <arpa/inet.h>
+#include <stdint.h>
+#include <string.h>
 
-if (unlikely(pkt->len < sizeof(struct ipv4_hdr))) { drop(pkt); continue; }
+enum parse_status {
+    PARSE_OK = 0,
+    PARSE_TRUNCATED,
+    PARSE_BAD_IHL
+};
+
+static enum parse_status
+parse_ipv4_base(const uint8_t *buf, size_t len,
+                uint16_t *total_len_host,
+                uint8_t *protocol)
+{
+    if (buf == NULL || total_len_host == NULL || protocol == NULL)
+        return PARSE_TRUNCATED;
+
+    if (len < 20)
+        return PARSE_TRUNCATED;
+
+    uint8_t version = buf[0] >> 4;
+    uint8_t ihl_words = buf[0] & 0x0F;
+
+    if (version != 4 || ihl_words < 5)
+        return PARSE_BAD_IHL;
+
+    size_t header_len = (size_t)ihl_words * 4;
+    if (len < header_len)
+        return PARSE_TRUNCATED;
+
+    uint16_t wire_total_len;
+    memcpy(&wire_total_len, buf + 2, sizeof(wire_total_len));
+
+    *total_len_host = ntohs(wire_total_len);
+    *protocol = buf[9];
+
+    return PARSE_OK;
+}
 ```
 
-The `!!` normalizes any non-zero value to 1 so the comparison with the expected value works. C++20 adds the `[[likely]]`/`[[unlikely]]` attributes; C has no equivalent, so use the builtin.
+This example parses only selected fields. A complete parser must also
+validate that the IPv4 total length is consistent with the available
+packet length and apply the application's fragmentation and checksum
+policies.
 
-### Q3. Why align structures to a cache line?
+### Bit-fields for wire protocols?
 
-To avoid false sharing between cores (two CPUs updating different counters in one 64-byte line) and to keep per-packet state in one line.
+Avoid relying on C bit-field ordering for portable wire formats.
+Bit-field allocation order, storage unit, and alignment are
+implementation-defined. Use masks and shifts when the wire
+representation must be portable.
 
-```c
+------------------------------------------------------------------------
+
+## 5.2 What are `likely` and `unlikely`?
+
+GCC/Clang provide `__builtin_expect` as a branch-prediction hint:
+
+``` c
+#define likely(x)   __builtin_expect(!!(x), 1)
+#define unlikely(x) __builtin_expect(!!(x), 0)
+```
+
+Example in a packet receive path:
+
+``` c
+if (unlikely(packet_len < IPV4_MIN_HEADER_LEN)) {
+    drop_packet(pkt);
+    continue;
+}
+
+/* common packet path */
+process_ipv4_packet(pkt);
+```
+
+`!!(x)` converts any nonzero expression to exactly `1`, matching the
+expected-value argument.
+
+These are hints, not correctness mechanisms. Incorrect hints can hurt
+code layout or performance. Measure before adding them. C itself does
+not standardize `__builtin_expect`; C++20 has `[[likely]]` and
+`[[unlikely]]` attributes, but those are C++ features.
+
+------------------------------------------------------------------------
+
+## 5.3 Why align data to a cache line?
+
+A cache line is the unit in which a CPU cache commonly transfers and
+tracks data. If two threads frequently update different variables that
+happen to occupy the same cache line, cache-coherence traffic can occur.
+This is called **false sharing**.
+
+Example (compiler-specific alignment):
+
+``` c
+#include <stdint.h>
+
 #define CACHE_LINE_SIZE 64
-#define CACHE_ALIGNED   __attribute__((aligned(CACHE_LINE_SIZE)))
+#define CACHE_ALIGNED __attribute__((aligned(CACHE_LINE_SIZE)))
 
-struct percpu_stats { uint64_t rx_pkts, rx_bytes, drops; } CACHE_ALIGNED;
+struct per_core_stats {
+    uint64_t rx_packets;
+    uint64_t tx_packets;
+    uint64_t drops;
+} CACHE_ALIGNED;
 ```
 
-### Q4. Prefetch macro?
+This aligns the structure's start, but does not automatically prove that
+every member or every array element has the intended separation. For
+per-core counters, design the containing array and object stride
+deliberately, and verify the target's cache-line size.
 
-```c
-#define PREFETCH(p)  __builtin_prefetch((p), 0, 3)   /* read, keep in all cache levels */
+Do not assume every architecture uses a 64-byte cache line.
+
+------------------------------------------------------------------------
+
+## 5.4 What does a prefetch macro do?
+
+A prefetch asks the processor to bring memory into cache before the
+program needs it. GCC/Clang provide `__builtin_prefetch`.
+
+``` c
+#define PREFETCH_READ(p) __builtin_prefetch((p), 0, 3)
 ```
 
-Used in burst loops to fetch the next packet header while processing the current one.
+-   `0`: read access.
+-   `3`: high temporal-locality hint in GCC's builtin convention.
 
-### Q5. Print a MAC and an IPv4 address with macros.
+Conceptual burst-processing example:
 
-```c
-#define MAC_FMT       "%02x:%02x:%02x:%02x:%02x:%02x"
-#define MAC_ARGS(m)   (m)[0], (m)[1], (m)[2], (m)[3], (m)[4], (m)[5]
-#define IP4_FMT       "%u.%u.%u.%u"
-#define IP4_ARGS(a)   (unsigned)((a) >> 24), (unsigned)(((a) >> 16) & 0xFF), \
-                      (unsigned)(((a) >> 8) & 0xFF), (unsigned)((a) & 0xFF)
+``` c
+for (size_t i = 0; i < count; ++i) {
+    if (i + 1 < count)
+        PREFETCH_READ(packet_data[i + 1]);
 
-printf("src " MAC_FMT " ip " IP4_FMT "\n", MAC_ARGS(eth->src), IP4_ARGS(ntohl(ip->saddr)));
+    process_packet(packet_data[i]);
+}
 ```
 
-The `FMT`/`ARGS` pair relies on adjacent string literal concatenation. The same idea gives `PRIu64` in `<inttypes.h>`.
+Prefetching can help hide memory latency when access patterns are
+predictable. It can also waste bandwidth or pollute caches. It is
+target- and workload-dependent; benchmark the actual packet path.
 
-### Q6. How do intrusive list/queue macros work (`<sys/queue.h>`, `TAILQ_*`, kernel `list_head`)?
+------------------------------------------------------------------------
 
-The node lives inside the object, so insertion needs no allocation and removal is O(1). The macros generate the struct type and the link code, and `container_of` (or `TAILQ_FOREACH`) walks back to the object.
+## 5.5 Print a MAC address and an IPv4 address
 
-```c
-TAILQ_HEAD(route_q, route);
-struct route { uint32_t pfx; TAILQ_ENTRY(route) link; };
+A format macro and a corresponding argument macro can keep call sites
+readable:
 
-struct route_q rq = TAILQ_HEAD_INITIALIZER(rq);
-TAILQ_INSERT_TAIL(&rq, r, link);
-TAILQ_FOREACH(r, &rq, link) { /* ... */ }
+``` c
+#include <stdint.h>
+#include <stdio.h>
+#include <arpa/inet.h>
+
+#define MAC_FMT "%02x:%02x:%02x:%02x:%02x:%02x"
+#define MAC_ARGS(m) \
+    (unsigned int)(m)[0], (unsigned int)(m)[1], \
+    (unsigned int)(m)[2], (unsigned int)(m)[3], \
+    (unsigned int)(m)[4], (unsigned int)(m)[5]
+
+#define IPV4_FMT "%u.%u.%u.%u"
+#define IPV4_ARGS_HOST(ip) \
+    (unsigned int)(((ip) >> 24) & 0xFFu), \
+    (unsigned int)(((ip) >> 16) & 0xFFu), \
+    (unsigned int)(((ip) >> 8) & 0xFFu), \
+    (unsigned int)((ip) & 0xFFu)
+
+void print_packet(const uint8_t src_mac[6], uint32_t src_ip_network)
+{
+    uint32_t src_ip_host = ntohl(src_ip_network);
+
+    printf("src MAC " MAC_FMT " src IP " IPV4_FMT "\n",
+           MAC_ARGS(src_mac), IPV4_ARGS_HOST(src_ip_host));
+}
 ```
 
-Ask yourself what happens if you remove while iterating: use the `_SAFE` variant (kernel `list_for_each_safe`), which saves the next pointer first.
+Adjacent string literals are concatenated by the compiler, so
+`"src MAC " MAC_FMT` becomes one format string.
 
-### Q7. Compile-time sizing and feature tables for fast paths.
+The IPv4 argument macro above expects a host-order numeric IPv4 value.
+Do not pass a network-order field without converting it first. The MAC
+argument macro assumes a valid pointer to at least six bytes.
 
-Power-of-two ring or hash sizes are expressed as macros so the compiler turns `% N` into `& (N - 1)`:
+For fixed-width integer formatting, use `<inttypes.h>` format macros
+such as `PRIu64` rather than assuming `uint64_t` is always
+`unsigned long`.
 
-```c
-#define RING_SIZE   1024
-_Static_assert((RING_SIZE & (RING_SIZE - 1)) == 0, "RING_SIZE must be power of 2");
-#define RING_MASK   (RING_SIZE - 1)
-idx = (head + 1) & RING_MASK;
+------------------------------------------------------------------------
+
+## 5.6 Intrusive lists and queue macros
+
+An intrusive data structure stores its linkage node inside the object
+being linked.
+
+``` c
+struct route {
+    uint32_t prefix;
+    uint8_t prefix_len;
+    struct list_node link;
+};
 ```
 
-### Q8. Per-core and burst constants (DPDK style).
+Benefits:
 
-Libraries define macros such as burst size and mbuf sizes at compile time. Know the idea: a fixed `BURST_SIZE` (32 is typical) lets loops be unrolled and arrays sit on the stack; you still handle a short final burst.
+-   No separate list-node allocation is needed.
+-   Given the link node, `container_of` can recover the route.
+-   Insertion and removal are O(1) when the relevant node/position is
+    known.
 
-### Q9. What are `offsetof` and `sizeof` used for in protocol parsing?
+Costs and risks:
 
-Validating that `len >= offsetof(struct hdr, field) + sizeof(field)` before reading a field, so truncated packets cannot cause out-of-bounds reads. A reusable form: `#define HAS_ROOM(len, type) ((len) >= sizeof(type))`.
+-   An object can be linked into a given list only according to the
+    linkage members it contains.
+-   Lifetime management is the caller's responsibility.
+-   Concurrent access requires synchronization or a documented lock-free
+    algorithm.
+-   Removing an object while iterating requires saving the next pointer
+    before unlinking.
 
----
+BSD systems commonly provide `<sys/queue.h>` macros such as `TAILQ_*`.
+Linux kernel code commonly uses `struct list_head` and
+`list_for_each_entry` families. These APIs are not interchangeable.
 
-## 6. Conditional compilation, include guards and variadic macros
+Illustrative BSD-style example (requires the platform's
+`<sys/queue.h>`):
 
-### Q1. How do include guards work, and how do they compare with `#pragma once`?
+``` c
+#include <sys/queue.h>
+#include <stdint.h>
 
-```c
-#ifndef NET_IPV4_H
-#define NET_IPV4_H
-/* declarations */
-#endif /* NET_IPV4_H */
+struct route {
+    uint32_t prefix;
+    TAILQ_ENTRY(route) link;
+};
+
+TAILQ_HEAD(route_queue, route);
+
+struct route_queue routes;
+TAILQ_INIT(&routes);
+
+/* TAILQ_INSERT_TAIL(&routes, route_ptr, link); */
+/* TAILQ_FOREACH(route_ptr, &routes, link) { ... } */
 ```
 
-The guard makes the second inclusion of the same header expand to nothing, which prevents redefinition errors. `#pragma once` is shorter and supported by all major compilers but is not in the C standard, and can misbehave with symlinks or duplicate copies of a file. Guard names must be unique across the project.
+For safe deletion during iteration, use the API's safe iteration form
+where available, or explicitly cache the next element before removing
+the current one.
 
-### Q2. `#ifdef X` vs `#if X` vs `#if defined(X)`?
+------------------------------------------------------------------------
 
-`#ifdef` only asks whether the name is defined, so `-DFEATURE=0` still counts as enabled. `#if FEATURE` tests the value (an undefined name evaluates to 0). `#if defined(A) && defined(B)` combines conditions, which `#ifdef` cannot. For feature switches, prefer `#if` with an explicit 0 or 1 and give a default:
+## 5.7 Why use power-of-two ring sizes?
 
-```c
+For a ring whose size is a power of two, wraparound can be computed
+using a mask:
+
+``` c
+#define RING_SIZE 1024u
+#define RING_MASK (RING_SIZE - 1u)
+
+_Static_assert((RING_SIZE != 0u) &&
+               ((RING_SIZE & (RING_SIZE - 1u)) == 0u),
+               "RING_SIZE must be a power of two");
+
+size_t next = (head + 1u) & RING_MASK;
+```
+
+For a power-of-two size, the low bits represent the index, so masking
+performs modulo `RING_SIZE`.
+
+This is valid only when the ring's indexing design and capacity
+convention match the formula. Some rings reserve one slot to distinguish
+full from empty; others use monotonically increasing producer/consumer
+counters. A mask does not by itself make a ring thread-safe.
+
+------------------------------------------------------------------------
+
+## 5.8 Per-core and burst constants (DPDK-style systems)
+
+High-performance packet frameworks often process packets in bursts
+rather than one at a time. A compile-time burst constant can size arrays
+and guide loop optimization.
+
+``` c
+#define RX_BURST_SIZE 32u
+
+struct packet *pkts[RX_BURST_SIZE];
+
+unsigned int received = receive_burst(port, queue,
+                                      pkts, RX_BURST_SIZE);
+
+for (unsigned int i = 0; i < received; ++i)
+    process_packet(pkts[i]);
+```
+
+The returned count may be smaller than the requested burst size,
+including zero. Always process only the number actually received.
+
+A value such as 32 is an example, not a universal DPDK requirement.
+Choose burst size based on the framework, device, cache behavior,
+latency target, and benchmark results.
+
+------------------------------------------------------------------------
+
+## 5.9 `offsetof` and `sizeof` in packet parsing
+
+Before accessing a field, verify that the packet contains enough bytes
+to reach and fully contain it.
+
+For a fixed-size header:
+
+``` c
+#define HAS_FULL_HEADER(len, type) ((len) >= sizeof(type))
+```
+
+For an individual field, the required length is:
+
+``` c
+#define FIELD_END(type, member) \
+    (offsetof(type, member) + sizeof(((type *)0)->member))
+```
+
+Example:
+
+``` c
+if (packet_len < FIELD_END(struct ipv4_wire_header, source_address))
+    return PARSE_TRUNCATED;
+```
+
+This is only a layout calculation. It does not prove that the pointer is
+aligned, that the packet's version/IHL is valid, or that the full
+variable-length header is present.
+
+A robust parser should use explicit length checks before every access,
+account for variable-length fields, and avoid integer overflow when
+calculating offsets.
+
+------------------------------------------------------------------------
+
+# 6. Conditional compilation, include guards, and variadic macros
+
+## 6.1 How do include guards work?
+
+An include guard prevents the body of a header from being processed more
+than once in a translation unit.
+
+``` c
+#ifndef PROJECT_NET_IPV4_H
+#define PROJECT_NET_IPV4_H
+
+#include <stdint.h>
+
+struct ipv4_metadata {
+    uint32_t source;
+    uint32_t destination;
+};
+
+#endif /* PROJECT_NET_IPV4_H */
+```
+
+On the first inclusion, the macro is not defined, so the body is
+processed and the guard is defined. On later inclusions, the body is
+skipped.
+
+Guard names should be unique across the project.
+
+`#pragma once` is supported by major compilers but is not part of ISO C.
+Include guards are the portable conventional approach.
+
+------------------------------------------------------------------------
+
+## 6.2 `#ifdef X` vs `#if X` vs `#if defined(X)`
+
+`#ifdef X` asks whether `X` is defined. It does not care whether its
+replacement value is zero.
+
+``` c
+#define FEATURE_IPV6 0
+
+#ifdef FEATURE_IPV6
+    /* this block IS included */
+#endif
+```
+
+`#if FEATURE_IPV6` tests the macro's integer value:
+
+``` c
+#if FEATURE_IPV6
+    /* this block is not included when FEATURE_IPV6 is 0 */
+#endif
+```
+
+`defined` can be combined with other preprocessor conditions:
+
+``` c
+#if defined(BCM_DNX_SUPPORT) && defined(ENABLE_L3)
+    /* both macros must be defined */
+#endif
+```
+
+A clear feature-configuration pattern is:
+
+``` c
 #ifndef ENABLE_IPV6
 #define ENABLE_IPV6 1
 #endif
+
 #if ENABLE_IPV6
-    /* v6 code */
+/* IPv6 implementation */
 #endif
 ```
 
-### Q3. Why does `assert` vanish in release builds, and what is the trap?
+Be explicit about whether a feature macro means "defined" or "defined
+and nonzero."
 
-Defining `NDEBUG` (usually `-DNDEBUG`) turns `assert(x)` into `((void)0)`, so the expression is not evaluated. Never put side effects such as `assert(send(pkt) == 0)` inside an assert. Assert is for programmer errors, not for validating packets from the wire.
+------------------------------------------------------------------------
 
-### Q4. Write a leveled logging macro using `__FILE__`, `__LINE__` and `__func__`.
+## 6.3 Why does `assert` disappear in release builds?
 
-```c
-enum { LOG_ERR, LOG_WARN, LOG_INFO, LOG_DBG };
-extern int g_loglevel;
+The standard `assert` macro is controlled by `NDEBUG`. When `NDEBUG` is
+defined before including `<assert.h>`, `assert(expression)` does not
+evaluate the expression.
 
-#define LOG(lvl, fmt, ...) do {                                    \
-    if ((lvl) <= g_loglevel)                                       \
-        fprintf(stderr, "%s:%d %s(): " fmt "\n",                   \
-                __FILE__, __LINE__, __func__, ##__VA_ARGS__);      \
+``` c
+#include <assert.h>
+
+assert(packet != NULL);
+```
+
+This is a correctness trap:
+
+``` c
+assert(send_packet(pkt) == 0); /* WRONG: send_packet may not run in release */
+```
+
+Never put required side effects inside `assert`. Call the function
+separately, then assert or handle the result:
+
+``` c
+int rc = send_packet(pkt);
+assert(rc == 0);
+
+if (rc != 0)
+    return rc;
+```
+
+Assertions are for detecting programmer assumptions/invariants, not for
+validating untrusted packet input.
+
+------------------------------------------------------------------------
+
+## 6.4 Leveled logging using `__FILE__`, `__LINE__`, and `__func__`
+
+A logging macro can attach source context at the call site:
+
+``` c
+#include <stdio.h>
+
+enum {
+    LOG_LEVEL_ERROR = 0,
+    LOG_LEVEL_WARN  = 1,
+    LOG_LEVEL_INFO  = 2,
+    LOG_LEVEL_DEBUG = 3
+};
+
+extern int g_log_level;
+
+#define LOG(level, ...) do {                                      \
+    if ((level) <= g_log_level) {                                 \
+        fprintf(stderr, "%s:%d %s(): ",                            \
+                __FILE__, __LINE__, __func__);                    \
+        fprintf(stderr, __VA_ARGS__);                             \
+        fputc('\n', stderr);                                      \
+    }                                                             \
+} while (0)
+```
+
+Usage:
+
+``` c
+LOG(LOG_LEVEL_WARN, "invalid packet on port %u", port);
+LOG(LOG_LEVEL_INFO, "neighbor adjacency is up");
+```
+
+Putting the format and its arguments together in `__VA_ARGS__` avoids
+the common empty-tail comma problem.
+
+Logging from a high-rate packet path can be expensive. Rate-limit or
+sample logs where appropriate, and avoid logging every packet in a
+production fast path.
+
+------------------------------------------------------------------------
+
+## 6.5 What if a variadic macro receives no extra arguments?
+
+This form can leave a trailing comma:
+
+``` c
+#define LOG_BAD(fmt, ...) fprintf(stderr, fmt, __VA_ARGS__)
+
+LOG_BAD("adjacency up");
+```
+
+The expansion may contain:
+
+``` c
+fprintf(stderr, "adjacency up", );
+```
+
+which is invalid.
+
+### Portable C99/C11 pattern
+
+Make the entire argument list variadic:
+
+``` c
+#define LOG_MSG(...) do { \
+    fprintf(stderr, __VA_ARGS__); \
 } while (0)
 
-LOG(LOG_WARN, "bad checksum on port %u", port);
-LOG(LOG_INFO, "adjacency up");     /* works with no variadic args */
+LOG_MSG("adjacency up\n");
+LOG_MSG("port %u down\n", port);
 ```
 
-### Q5. What is the problem with `fmt, __VA_ARGS__` when no extra arguments are passed?
+### GNU extension
 
-`LOG(x, "hi")` would expand to `fprintf(stderr, "hi", )` with a trailing comma, which is a syntax error. Two fixes: GNU `##__VA_ARGS__` swallows the comma when the variadic part is empty, and C23 standardizes `__VA_OPT__(, __VA_ARGS__)` (also in C++20). Standard C99/C11 requires at least one variadic argument, so portable code wraps the format into the variadic part.
-
-### Q6. Count the arguments of a variadic macro.
-
-```c
-#define NARGS(...)  NARGS_(__VA_ARGS__, 5, 4, 3, 2, 1, 0)
-#define NARGS_(_1, _2, _3, _4, _5, N, ...)  N
-/* NARGS(a, b, c) -> 3 */
+``` c
+#define LOG_GNU(fmt, ...) \
+    fprintf(stderr, fmt, ##__VA_ARGS__)
 ```
 
-The extra numbers push a trailing count into slot `N`. Caveat: `NARGS()` returns 1 in standard C because an empty argument still counts as one.
+GNU CPP supports the comma-swallowing `, ##__VA_ARGS__` extension.
 
-### Q7. Compile-out logging by level, with zero cost.
+### C23
 
-```c
-#if LOG_BUILD_LEVEL >= LOG_DBG
-#  define DLOG(...)  LOG(LOG_DBG, __VA_ARGS__)
+C23 standardizes `__VA_OPT__`, which conditionally emits tokens when the
+variadic argument contains tokens:
+
+``` c
+/* C23 example */
+#define LOG_C23(fmt, ...) \
+    fprintf(stderr, fmt __VA_OPT__(,) __VA_ARGS__)
+```
+
+Do not claim `__VA_OPT__` is available in every C11 compiler mode.
+
+------------------------------------------------------------------------
+
+## 6.6 Count arguments in a variadic macro
+
+A common fixed-maximum technique appends a sequence of candidate counts
+and selects the slot corresponding to the number of supplied arguments.
+
+``` c
+#define NARGS_IMPL(_1, _2, _3, _4, _5, N, ...) N
+
+#define NARGS(...) \
+    NARGS_IMPL(__VA_ARGS__, 5, 4, 3, 2, 1, 0)
+```
+
+Example:
+
+``` c
+int n = NARGS(alpha, beta, gamma); /* 3 */
+```
+
+This is a limited preprocessor trick, not a general reflection facility.
+Empty argument lists have portability and interpretation complications,
+and this simple form should not be advertised as a robust, fully
+portable `NARGS()` implementation for every compiler and language mode.
+
+------------------------------------------------------------------------
+
+## 6.7 Compile out logging by build level
+
+``` c
+#define LOG_BUILD_LEVEL 2
+#define LOG_LEVEL_DEBUG 3
+
+#if LOG_BUILD_LEVEL >= LOG_LEVEL_DEBUG
+#define DLOG(...) LOG(LOG_LEVEL_DEBUG, __VA_ARGS__)
 #else
-#  define DLOG(...)  do { } while (0)
+#define DLOG(...) ((void)0)
 #endif
 ```
 
-### Q8. `#error`, `#warning`, `#pragma`, `_Pragma`?
+When debug logging is disabled, the invocation is removed during
+preprocessing. Therefore its arguments are not evaluated and generally
+are not type-checked.
 
-`#error msg` stops compilation with a message (e.g. an unsupported architecture). `#warning` is a widely supported extension, standard only from C23. `#pragma` is implementation-defined (packing, diagnostics). `_Pragma("...")` is the operator form usable inside macro bodies, since a `#pragma` directive cannot appear in a macro definition.
+If compile-time validation of disabled log arguments is required, use a
+deliberate type-checking strategy such as an unreachable branch, and
+verify the behavior with the project's compiler.
 
-### Q9. How do you see what a macro expands to?
+------------------------------------------------------------------------
 
-`gcc -E file.c` prints the preprocessed source, `gcc -E -dM - </dev/null` lists all predefined macros, `gcc -save-temps` keeps the `.i` file, and `-g3` keeps macro definitions in debug info so gdb can run `macro expand`.
+## 6.8 `#error`, `#warning`, `#pragma`, and `_Pragma`
 
----
+### `#error`
 
-## 7. Advanced macro techniques
+Stops translation with a diagnostic:
 
-### Q1. What is an X-macro? Show it on a protocol state machine.
+``` c
+#if !defined(PLATFORM_DNX) && !defined(PLATFORM_XGS)
+#error "Unsupported ASIC platform"
+#endif
+```
 
-One list defines every item once; you redefine `X` to generate an enum, a name table, handlers or whatever else, so the pieces never drift apart. This is the most-asked advanced macro for control-plane work.
+### `#warning`
 
-```c
-#define BGP_STATES(X) \
-    X(IDLE) X(CONNECT) X(ACTIVE) X(OPENSENT) X(OPENCONFIRM) X(ESTABLISHED)
+A widely supported compiler directive that emits a warning, but
+historically not part of older ISO C standards. C23 standardizes
+`#warning`.
+
+### `#pragma`
+
+A directive whose meaning is implementation-defined:
+
+``` c
+#pragma pack(push, 1)
+/* implementation-specific layout controls */
+#pragma pack(pop)
+```
+
+### `_Pragma`
+
+The `_Pragma` operator is useful inside macro expansions, unlike a
+`#pragma` directive:
+
+``` c
+#define DO_PRAGMA(x) _Pragma(#x)
+
+/* Compiler-specific example:
+ * DO_PRAGMA(GCC diagnostic push)
+ */
+```
+
+Use compiler-specific pragmas only with clear guards and documentation.
+
+------------------------------------------------------------------------
+
+## 6.9 How do you inspect macro expansion?
+
+Useful GCC commands:
+
+``` sh
+# Preprocess a source file and print the expanded translation unit.
+gcc -E file.c
+
+# Keep intermediate files, including the preprocessed .i file.
+gcc -save-temps -c file.c
+
+# List predefined macros for the selected compiler configuration.
+gcc -dM -E - < /dev/null
+```
+
+For macro debugging in GDB, compile with macro debug information where
+supported:
+
+``` sh
+gcc -g3 -O0 file.c -o app
+```
+
+Then use GDB's macro inspection commands, such as `macro expand`, where
+supported by the debug information and compiler.
+
+When a macro behaves unexpectedly, inspect the preprocessed output
+instead of guessing.
+
+------------------------------------------------------------------------
+
+# 7. Advanced macro techniques
+
+## 7.1 What is an X-macro?
+
+An X-macro keeps a list of related items in one place and expands that
+list in different contexts. This prevents an enum, string table, and
+dispatch table from drifting out of sync.
+
+Example: BGP-like state names for illustration.
+
+``` c
+#define BGP_STATE_LIST(X) \
+    X(IDLE)                \
+    X(CONNECT)             \
+    X(ACTIVE)              \
+    X(OPENSENT)            \
+    X(OPENCONFIRM)         \
+    X(ESTABLISHED)
 
 enum bgp_state {
-#define X(n) BGP_##n,
-    BGP_STATES(X)
+#define X(name) BGP_##name,
+    BGP_STATE_LIST(X)
 #undef X
-    BGP_NSTATES
+    BGP_STATE_COUNT
 };
 
-static const char *bgp_state_str[] = {
-#define X(n) [BGP_##n] = #n,
-    BGP_STATES(X)
+static const char *const bgp_state_names[BGP_STATE_COUNT] = {
+#define X(name) [BGP_##name] = #name,
+    BGP_STATE_LIST(X)
 #undef X
 };
 ```
 
-Adding a state means editing one line. A two-argument form, `X(TYPE, handler)`, generates a message-type enum and a dispatch table for OPEN/UPDATE/KEEPALIVE/NOTIFICATION.
+Usage:
 
-### Q2. What is `_Generic` and how does it replace overloaded macros?
-
-C11 selects an expression by the type of its controlling expression at compile time.
-
-```c
-#define BSWAP(x) _Generic((x),  \
-    uint16_t: __builtin_bswap16, \
-    uint32_t: __builtin_bswap32, \
-    uint64_t: __builtin_bswap64)(x)
+``` c
+printf("%s\n", bgp_state_names[BGP_ESTABLISHED]);
 ```
 
-The selection uses the type after lvalue conversion, and integer promotions can surprise you (a `uint8_t` argument is its own type here, but arithmetic results promote to `int`). All branches must still be valid expressions.
+### Why is this useful?
 
-### Q3. How do you assert something at compile time?
+-   The list is the single source of truth.
+-   Adding a state updates both the enum and name table.
+-   It is useful for protocol message types, counters, CLI commands, and
+    state-machine metadata.
 
-C11: `_Static_assert(cond, "msg")` (C23: `static_assert`). Before C11 the trick is a negative array size:
+For real BGP implementation, use the protocol's actual state definitions
+and transitions; the example only demonstrates the X-macro technique.
 
-```c
-#define BUILD_BUG_ON(c)  ((void)sizeof(char[1 - 2 * !!(c)]))
+------------------------------------------------------------------------
+
+## 7.2 What is `_Generic`?
+
+`_Generic` is a C11 selection expression. It chooses an expression based
+on the type of a controlling expression. It can help build type-generic
+interfaces.
+
+``` c
+#include <stdint.h>
+
+#define bswap_value(x) _Generic((x), \
+    uint16_t: __builtin_bswap16,     \
+    uint32_t: __builtin_bswap32,     \
+    uint64_t: __builtin_bswap64      \
+)(x)
 ```
 
-If `c` is true the array size is -1 and compilation fails.
+Example:
 
-### Q4. Generate unique identifiers inside a macro.
-
-Paste `__LINE__` or `__COUNTER__` with an extra indirection so the argument expands first:
-
-```c
-#define CAT_(a, b)  a##b
-#define CAT(a, b)   CAT_(a, b)
-#define UNIQUE(p)   CAT(p, __COUNTER__)
-
-#define STATIC_ASSERT_FN(c)  static char UNIQUE(sa_)[(c) ? 1 : -1] __attribute__((unused))
+``` c
+uint16_t a = bswap_value((uint16_t)0x1234);
+uint32_t b = bswap_value((uint32_t)0x12345678);
 ```
 
-`__COUNTER__` is a GCC/Clang/MSVC extension; `__LINE__` is standard but gives duplicates if two uses share a line.
+The selected functions are compiler built-ins in this example, so the
+complete example is not strictly ISO C even though `_Generic` itself is
+C11.
 
-### Q5. Auto-register handlers (plugin or protocol table) with macros.
+Important considerations:
 
-A macro can place a struct in a named linker section or run a constructor before `main`:
+-   The controlling expression is not evaluated.
+-   The selected expression is evaluated.
+-   Integer promotions and qualifiers can affect matching.
+-   All generic association expressions must be valid in the translation
+    unit; `_Generic` is not a way to hide arbitrary invalid C syntax in
+    unselected branches.
+-   Add a `default` association if the API should support or diagnose
+    other types deliberately.
 
-```c
-#define REGISTER_PROTO(name, rx_fn)                                   \
-    static const struct proto_ops proto_##name                        \
-        __attribute__((section("proto_table"), used)) = { #name, rx_fn }
+------------------------------------------------------------------------
+
+## 7.3 Compile-time assertions
+
+C11 provides `_Static_assert`:
+
+``` c
+#include <stdint.h>
+
+#define RX_RING_SIZE 1024u
+
+_Static_assert(RX_RING_SIZE != 0u,
+               "ring size must not be zero");
+
+_Static_assert((RX_RING_SIZE & (RX_RING_SIZE - 1u)) == 0u,
+               "ring size must be a power of two");
 ```
 
-The stack walks the section at startup (using the linker-provided start and stop symbols) to build the dispatch table, so adding a protocol touches only its own file.
+This is preferable to old negative-array-size tricks.
 
-### Q6. Generate similar functions with token pasting. Is that a good idea?
+A historical macro technique is:
 
-```c
-#define DEFINE_COUNTER(name)                                \
-    static uint64_t cnt_##name;                             \
-    static inline void cnt_##name##_inc(void) { cnt_##name++; } \
-    static inline uint64_t cnt_##name##_get(void) { return cnt_##name; }
-
-DEFINE_COUNTER(rx_pkts)
-DEFINE_COUNTER(drops)
+``` c
+#define BUILD_BUG_ON(condition) \
+    ((void)sizeof(char[1 - 2 * !!(condition)]))
 ```
 
-It removes boilerplate, but generated names are not greppable and debugging steps through macro bodies. Mention the trade-off, and that you would use `gcc -E` and keep generated code small.
+If `condition` is true, the array size becomes negative. This technique
+has limitations and should not replace `_Static_assert` in modern C.
 
-### Q7. A scoped-lock macro using a `for` loop. What is the catch?
+------------------------------------------------------------------------
 
-```c
-#define WITH_LOCK(l)  for (int _once = (lock(l), 1); _once; _once = 0, unlock(l))
+## 7.4 Generate unique identifiers
+
+Token pasting can combine a prefix with `__LINE__` or a
+compiler-provided `__COUNTER__`.
+
+``` c
+#define CAT_RAW(a, b) a##b
+#define CAT(a, b) CAT_RAW(a, b)
+
+#define UNIQUE_NAME(prefix) CAT(prefix, __LINE__)
 ```
 
-The body runs once and the lock is released after it, but `break`, `return` or `goto` out of the body skips the unlock. GCC's `__attribute__((cleanup(fn)))` handles early exits correctly.
+`__LINE__` is standard, but two expansions on the same source line can
+collide.
 
-### Q8. Macro vs inline function in a hot path?
+`__COUNTER__` is supported by GCC, Clang, and several other compilers,
+but is not an ISO C predefined macro:
 
-Modern compilers inline `static inline` reliably and give type checks and single evaluation. Choose a macro only for token tricks, constant expressions, generic code, or when you need `__FILE__`/`__LINE__` at the call site. `__attribute__((always_inline))` forces inlining where the compiler ignores the hint.
+``` c
+#define UNIQUE_COUNTER_NAME(prefix) CAT(prefix, __COUNTER__)
+```
 
----
+Unique-name generation is useful in carefully designed helper macros,
+but it does not automatically solve macro hygiene or lifetime problems.
 
-## 8. Output-prediction puzzles
+------------------------------------------------------------------------
 
-Interviewers often paste a snippet and ask what it prints or whether it compiles. Try each before reading the answer.
+## 7.5 Auto-register protocol handlers
 
-### P1
+A compiler/linker-specific design can place registration objects in a
+custom linker section:
 
-```c
+``` c
+struct protocol_ops {
+    const char *name;
+    int (*receive)(const void *packet, size_t length);
+};
+
+#if defined(__GNUC__) || defined(__clang__)
+#define REGISTER_PROTOCOL(name_token, rx_function)                 \
+    static const struct protocol_ops protocol_##name_token          \
+    __attribute__((section("protocol_table"), used)) = {            \
+        #name_token, (rx_function)                                  \
+    }
+#else
+#error "This registration example requires GCC/Clang section attributes"
+#endif
+```
+
+Usage:
+
+``` c
+static int ospf_receive(const void *packet, size_t length)
+{
+    (void)packet;
+    (void)length;
+    return 0;
+}
+
+REGISTER_PROTOCOL(ospf, ospf_receive);
+```
+
+The linker script and startup code must define and traverse the section
+boundaries. The `section` and `used` attributes are compiler extensions.
+This is not automatic registration guaranteed by ISO C.
+
+A constructor attribute is another compiler-specific mechanism, but it
+introduces initialization-order and lifecycle concerns. For portable
+systems, an explicit registration table may be simpler.
+
+------------------------------------------------------------------------
+
+## 7.6 Generate similar functions with token pasting
+
+``` c
+#define DEFINE_COUNTER(name)                                      \
+    static uint64_t counter_##name;                               \
+    static inline void counter_##name##_increment(void)           \
+    {                                                             \
+        ++counter_##name;                                         \
+    }                                                             \
+    static inline uint64_t counter_##name##_read(void)            \
+    {                                                             \
+        return counter_##name;                                    \
+    }
+
+DEFINE_COUNTER(rx_packets)
+DEFINE_COUNTER(rx_drops)
+```
+
+This generates separate counters and helper functions.
+
+Trade-off:
+
+-   Reduces repetitive boilerplate.
+-   Generated identifiers may be harder to search for and debug.
+-   Macro errors can produce confusing diagnostics.
+-   This example is not thread-safe: concurrent increments/reads create
+    data races unless synchronization or suitable atomics are used.
+
+Do not use macro generation merely to avoid a few readable lines of
+ordinary C.
+
+------------------------------------------------------------------------
+
+## 7.7 A scoped-lock macro using a `for` loop: what is the catch?
+
+A pattern such as:
+
+``` c
+#define WITH_LOCK(lock_object) \
+    for (int once = (lock_acquire(lock_object), 1); \
+         once; \
+         once = 0, lock_release(lock_object))
+```
+
+runs the body once and releases the lock at the loop increment.
+
+However, `break`, `return`, or `goto` out of the body can skip the
+increment expression, leaving the lock held. Nested use can also cause
+identifier collisions.
+
+A compiler-specific cleanup attribute can arrange cleanup on scope exit
+in some GNU C environments, but it is not portable ISO C and must be
+designed carefully.
+
+For production concurrency code, explicit lock/unlock paths or a
+well-tested project abstraction are usually easier to audit.
+
+------------------------------------------------------------------------
+
+## 7.8 Macro vs inline function in a hot path
+
+A macro is not automatically faster than a function. Modern optimizing
+compilers can inline small `static inline` functions.
+
+Prefer an inline function when:
+
+-   Arguments should be evaluated exactly once.
+-   Type checking matters.
+-   The logic is ordinary C computation.
+-   Debugging and readability matter.
+
+Prefer a macro when:
+
+-   Token pasting or stringification is required.
+-   A compile-time preprocessor condition is required.
+-   Call-site metadata such as `__FILE__` and `__LINE__` is needed.
+-   The construct must operate on type tokens or generate declarations.
+
+`always_inline` is a compiler-specific attribute and should not be used
+as a default performance strategy. Measure the generated code and
+workload.
+
+------------------------------------------------------------------------
+
+# 8. Output-prediction interview puzzles
+
+Try to predict the result before reading the explanation. These are
+intentionally small snippets that test the actual expansion rules.
+
+## Puzzle 1: Missing parentheses
+
+``` c
 #define SQ(x) x * x
-printf("%d", SQ(2 + 3));
+printf("%d\n", SQ(2 + 3));
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** `11`.
 
-11. It expands to `2 + 3 * 2 + 3`.
+Expansion:
 
-</details>
+``` c
+printf("%d\n", 2 + 3 * 2 + 3);
+```
 
-### P2
+Multiplication has higher precedence than addition.
 
-```c
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+Correct definition:
+
+``` c
+#define SQ(x) ((x) * (x))
+```
+
+------------------------------------------------------------------------
+
+## Puzzle 2: Side effects in `MAX`
+
+``` c
+#define MAX(a, b) (((a) > (b)) ? (a) : (b))
+
 int i = 1, j = 2;
 int m = MAX(i++, j++);
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** `m == 3`, `i == 2`, `j == 4`.
 
-`m = 3`, `i = 2`, `j = 4`. The condition evaluates `i++` and `j++` once each, 1 > 2 is false, then the chosen branch `j++` runs again and yields 3. The `?:` operator has a sequence point after the condition, so this is defined, just surprising.
+The condition evaluates `i++` and `j++`. It compares 1 and 2, so the
+false branch evaluates `j++` again and yields 3. The conditional
+operator sequences evaluation of its condition before the selected
+branch.
 
-</details>
+The lesson is not that this macro is safe. The lesson is that arguments
+can be evaluated more than once.
 
-### P3
+------------------------------------------------------------------------
 
-```c
-#define STR(x)  #x
+## Puzzle 3: Stringification
+
+``` c
+#define STR(x) #x
 #define XSTR(x) STR(x)
 #define N 10
-printf("%s %s", STR(N), XSTR(N));
+
+printf("%s %s\n", STR(N), XSTR(N));
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** `N 10`.
 
-`N 10`. `#` stops expansion; the extra level expands `N` first.
+Direct stringification suppresses expansion. The outer macro in `XSTR`
+allows `N` to expand before it reaches `STR`.
 
-</details>
+------------------------------------------------------------------------
 
-### P4
+## Puzzle 4: Nested token pasting
 
-```c
+``` c
 #define CAT(a, b) a##b
 int x = CAT(CAT(1, 2), 3);
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** This form does not work as intended and can produce an
+invalid token-paste diagnostic. The inner invocation is adjacent to `##`
+in the outer expansion context, so it is not expanded in the ordinary
+way before pasting.
 
-Compile error. Operands of `##` are not expanded first, so the preprocessor tries to paste `)` and `3`, which is not a valid token.
+Use a two-level helper for ordinary argument expansion, and design
+nested token-pasting macros carefully. Do not assume arbitrary nested
+`CAT` calls work.
 
-</details>
+------------------------------------------------------------------------
 
-### P5
+## Puzzle 5: Multi-statement macro and `else`
 
-```c
-#define SWAP(a, b) { int t = a; a = b; b = t; }
-if (x > y) SWAP(x, y); else puts("ordered");
+``` c
+#define SWAP_BAD(a, b) { int t = (a); (a) = (b); (b) = t; }
+
+if (x > y)
+    SWAP_BAD(x, y);
+else
+    puts("ordered");
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** The expansion leaves a compound statement followed by a null
+statement. The `else` has no matching `if`, so the program is invalid.
 
-Syntax error. After expansion the `;` ends the `if`, leaving `else` with no matching `if`. Fix with `do { } while (0)`.
+Use `do { ... } while (0)`.
 
-</details>
+------------------------------------------------------------------------
 
-### P6
+## Puzzle 6: `ARRAY_SIZE` on an array parameter
 
-```c
-#define SIZE(a) (sizeof(a) / sizeof((a)[0]))
-void f(int a[10]) { printf("%zu", SIZE(a)); }
+``` c
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+void f(int a[10])
+{
+    printf("%zu\n", ARRAY_SIZE(a));
+}
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** `a` is adjusted to `int *` in the function parameter list.
+The expression computes pointer size divided by `sizeof(int)`, not 10.
+On a common 64-bit platform with 8-byte pointers and 4-byte `int`, it
+prints 2, but the exact result is implementation-dependent.
 
-On a 64-bit target it prints 2 (8-byte pointer divided by 4-byte int). A parameter declared as an array is really a pointer.
+Pass the count as a separate parameter.
 
-</details>
+------------------------------------------------------------------------
 
-### P7
+## Puzzle 7: Macro expansion and precedence
 
-```c
+``` c
 #define X 3
 #define Y X + 1
-printf("%d", Y * Y);
+
+printf("%d\n", Y * Y);
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** `7`.
 
-7. It becomes `3 + 1 * 3 + 1`.
+Expansion:
 
-</details>
-
-### P8
-
-```c
-#define IS_ODD(n) ((n) % 2 == 1)
-IS_ODD(-3)
+``` c
+printf("%d\n", 3 + 1 * 3 + 1);
 ```
 
-<details>
-<summary>Answer</summary>
+Define:
 
-0 (false). In C, `-3 % 2` is `-1`. Test `((n) & 1)` or `((n) % 2 != 0)` instead.
+``` c
+#define Y (X + 1)
+```
 
-</details>
+when it is intended to be a single expression.
 
-### P9
+------------------------------------------------------------------------
 
-```c
+## Puzzle 8: Negative odd number
+
+``` c
+#define IS_ODD(n) (((n) % 2) == 1)
+
+printf("%d\n", IS_ODD(-3));
+```
+
+**Answer:** `0` on conforming modern C implementations, because the
+remainder has the sign of the dividend and `-3 % 2` is `-1`.
+
+Use:
+
+``` c
+#define IS_ODD(n) (((n) % 2) != 0)
+```
+
+For signed integers, this tests oddness without assuming the remainder
+is positive. As always, avoid passing side-effecting expressions to a
+macro that uses its parameter multiple times.
+
+------------------------------------------------------------------------
+
+## Puzzle 9: Signed left shift
+
+``` c
 #define BIT(n) (1 << (n))
 unsigned long mask = BIT(31);
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** Undefined behavior can occur when `int` is 32-bit, because
+the signed result is not representable. The fact that the destination is
+`unsigned long` does not make the earlier signed shift safe.
 
-Undefined behavior with a 32-bit `int`: `1 << 31` overflows a signed value. In practice you often get `0xFFFFFFFF80000000` after sign extension. Use `1UL << (n)`.
+Use a correctly sized unsigned constant:
 
-</details>
+``` c
+#define BIT_UL(n) (1UL << (n))
+```
 
-### P10
+and ensure `n` is less than the width of `unsigned long`.
 
-```c
+------------------------------------------------------------------------
+
+## Puzzle 10: Self-reference
+
+``` c
 #define foo foo + 1
 int v = foo;
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** The preprocessor leaves the self-reference unexpanded during
+this expansion. The effective code is:
 
-`v = foo + 1`, which fails to compile unless a variable `foo` exists. A macro is not re-expanded inside its own expansion.
+``` c
+int v = foo + 1;
+```
 
-</details>
+Compilation succeeds only if `foo` is a declared C identifier in scope.
 
-### P11
+------------------------------------------------------------------------
 
-```c
+## Puzzle 11: `sizeof` in `#if`
+
+``` c
 #if sizeof(int) == 4
-  /* ... */
+/* ... */
 #endif
 ```
 
-<details>
-<summary>Answer</summary>
+**Answer:** Invalid. The preprocessor cannot evaluate `sizeof` or C type
+expressions. Use `_Static_assert` for a C compile-time assertion, or use
+suitable implementation/platform macros for conditional compilation.
 
-Compile error. The preprocessor does not understand `sizeof` or type names. Use `_Static_assert` or `<limits.h>` macros such as `INT_MAX`.
+------------------------------------------------------------------------
 
-</details>
+## Puzzle 12: `htons` on little-endian hardware
 
-### P12
+``` c
+uint16_t x = htons(0x1234);
+```
 
-On a little-endian CPU, what is `htons(0x1234)`?
+**Answer:** On a little-endian host, the converted numeric value is
+commonly observed as `0x3412`; on a big-endian host it is `0x1234`. The
+API's purpose is to produce the correct network-order representation,
+not to promise a particular host-order integer value across
+architectures.
 
-<details>
-<summary>Answer</summary>
+------------------------------------------------------------------------
 
-`0x3412`. On a big-endian CPU it stays `0x1234`.
+## Puzzle 13: Type macro and pointer declarators
 
-</details>
-
-### P13
-
-```c
+``` c
 #define IP int *
+
 IP a, b;
 ```
 
-<details>
-<summary>Answer</summary>
+Expansion:
 
-`a` is `int *` but `b` is plain `int`, because it expands to `int * a, b;`. This is why types use `typedef`, not `#define`.
+``` c
+int * a, b;
+```
 
-</details>
+**Answer:** `a` is an `int *`, but `b` is an `int`. The `*` belongs to
+each declarator, not to the base type token sequence.
 
----
+Use a typedef:
 
-## 9. Rapid-fire answers and preparation checklist
+``` c
+typedef int *int_ptr;
 
-| Question | Short answer |
-| --- | --- |
-| When does macro expansion happen? | In the preprocessor, before compilation proper. |
-| Does a macro have scope or an address? | No. It lasts from `#define` to `#undef` or end of the translation unit and has no address. |
-| Can a macro take a type as an argument? | Yes: `sizeof`, `offsetof`, `container_of`, `va_arg`-style helpers. |
-| Can macros have default arguments? | No. Emulate with variadics, `__VA_OPT__` or `_Generic`. |
-| `#define` vs `typedef` for types? | `typedef`; `#define IP int *` makes `IP a, b;` declare one pointer and one int. |
-| `-DNAME` with no value? | Defines `NAME` as 1. `-DNAME=0` defines it as 0, which `#ifdef` still sees as defined. |
-| `#include <x.h>` vs `"x.h"`? | Angle brackets search system paths; quotes search the including file's directory first, then fall back. |
-| Why `(void)0` as an empty macro body? | It is a valid expression statement that does nothing and requires the caller's semicolon. |
-| How do you get the length of a string literal at compile time? | `sizeof("abc") - 1`. |
-| Is `__func__` a macro? | No. It is a predefined `static const char[]` identifier from C99. |
-| Why do protocol constants use `UL`/`U` suffixes? | To avoid signed overflow and wrong-width shifts and masks. |
-| Why avoid macros with side-effecting arguments? | Arguments may be evaluated 0, 1 or many times. |
-| How do you remove all debug code from release builds? | Guard with `#if`/`NDEBUG` and define the macros to `do { } while (0)`. |
-| `static inline` in a header vs a macro? | The function gives type safety and single evaluation and is inlined at -O2; the macro wins only for token tricks and constants. |
-| Is `offsetof` standard? | Yes, from `<stddef.h>`; the null-pointer form you write by hand is not portable. |
+int_ptr a, b; /* both are int pointers */
+```
+
+------------------------------------------------------------------------
+
+# 9. Networking and ASIC-oriented interview scenarios
+
+These questions connect macro fundamentals to real control-plane and
+data-plane engineering.
+
+## 9.1 A packet parser reads a field beyond the end of the buffer. What should you do?
+
+Do not rely on a macro that checks only the fixed structure size if the
+header has variable-length fields.
+
+A robust parsing sequence is:
+
+1.  Validate the minimum bytes needed to read the initial fixed fields.
+2.  Read the version and header-length indicators.
+3.  Validate that the encoded header length is legal.
+4.  Validate that the complete encoded header is present in the buffer.
+5.  Validate internal length fields against the packet/buffer length.
+6.  Only then access optional fields or payload.
+
+Use `offsetof`, `sizeof`, and checked arithmetic to express bounds. Do
+not allow `offset + length` to overflow; a safer check is
+`length <= buffer_len - offset` after first proving
+`offset <= buffer_len`.
+
+## 9.2 A register-field macro gives the wrong value on a 64-bit register. Why?
+
+Possible causes:
+
+-   The mask was formed using a 32-bit type.
+-   Integer promotions changed the operation's width or signedness.
+-   `~mask` was computed at a narrower width.
+-   The shift count is outside the operand width.
+-   The field mask or shift is wrong for that ASIC register revision.
+
+Use fixed-width unsigned types such as `uint32_t` and `uint64_t`,
+explicit masks, and the hardware register specification. Verify the
+generated value with known test vectors.
+
+## 9.3 A `BIT(31)` macro behaves differently between builds. Why?
+
+Check the type of the literal `1`, the width of `int`, the shift count,
+and whether signed overflow or an invalid shift is occurring. The
+destination variable's type does not repair undefined behavior that
+happened during expression evaluation.
+
+Use `UINT32_C(1)` or `UINT64_C(1)` as appropriate and validate the shift
+count.
+
+## 9.4 A packet fast path uses `likely()` and `PREFETCH()`. Are these always improvements?
+
+No. They are performance hints. Their usefulness depends on the traffic
+distribution, CPU microarchitecture, memory access pattern, compiler,
+and workload. Measure throughput, latency, cache misses, and CPU
+utilization with representative traffic. A hint that helps one ASIC host
+platform may hurt another.
+
+## 9.5 Why might `container_of` be useful in a control-plane daemon?
+
+A route, neighbor, LAG member, or protocol adjacency can embed a generic
+list/hash/timer node. A generic data-structure traversal returns the
+embedded node; `container_of` recovers the enclosing protocol object
+without allocating a separate wrapper node.
+
+The caller must guarantee that the node belongs to a live object and
+that the member/type pair is correct.
+
+## 9.6 Why should a packet header not be represented using C bit-fields?
+
+C bit-field allocation order and layout are implementation-defined. A
+wire protocol defines exact bit positions, independent of compiler
+choices. Use masks and shifts for portable parsing and serialization.
+
+## 9.7 Should every macro in a packet-processing loop be kept for speed?
+
+No. First establish the performance requirement and measure the
+bottleneck. Prefer inline functions for normal logic. Use macros for
+compile-time constants, type/token generation, call-site metadata, or
+other operations that genuinely require preprocessing.
+
+------------------------------------------------------------------------
+
+# 10. Rapid-fire interview answers
+
+  -----------------------------------------------------------------------
+  Question                            Concise answer
+  ----------------------------------- -----------------------------------
+  When are macros expanded?           During preprocessing, before normal
+                                      C compilation.
+
+  Does a macro have a C type or       No. It is a preprocessor
+  address?                            definition, not a C object or
+                                      function.
+
+  Does a function-like macro evaluate No. Each parameter occurrence can
+  arguments once?                     cause another evaluation.
+
+  Why parenthesize macro parameters?  To preserve intended operator
+                                      precedence after textual
+                                      substitution.
+
+  Why parenthesize the whole          So the expansion behaves as one
+  expression?                         expression in its caller's context.
+
+  Why use `do { } while (0)`?         To make a multi-statement macro
+                                      behave as one statement.
+
+  Should a macro definition include a Usually no; the call site supplies
+  trailing semicolon?                 it.
+
+  What does `#` do?                   Stringifies a macro argument
+                                      without expanding it first.
+
+  What does `##` do?                  Pastes preprocessing tokens into
+                                      one token.
+
+  Why use two-level stringification?  To expand the argument before the
+                                      inner macro stringifies it.
+
+  What is an X-macro?                 One list reused to generate
+                                      multiple related declarations or
+                                      tables.
+
+  Can `#if` evaluate `sizeof`?        No; it is a preprocessor
+                                      expression, not a C expression.
+
+  Can `#if` see enum constants?       No; enum identifiers are not
+                                      preprocessor macros.
+
+  `#ifdef F` vs `#if F`?              The former checks definition; the
+                                      latter checks the macro's integer
+                                      value.
+
+  What is the `ARRAY_SIZE` trap?      Array parameters are adjusted to
+                                      pointers.
+
+  What does `offsetof` return?        The byte offset of a member within
+                                      a structure.
+
+  What does `container_of` do?        Recovers the enclosing object from
+                                      a pointer to an embedded member.
+
+  Why use unsigned constants in bit   To avoid signed-shift overflow and
+  shifts?                             incorrect width behavior.
+
+  What must be true for the common    Alignment is nonzero and a power of
+  alignment mask formula?             two; overflow and types are
+                                      handled.
+
+  What is network byte order?         Big-endian byte order used for
+                                      multi-byte protocol fields.
+
+  What does `htons` do?               Converts a 16-bit host-order value
+                                      to network order.
+
+  Is `__func__` a macro?              No; it is a predefined
+                                      function-local identifier.
+
+  What does `NDEBUG` do?              It disables evaluation of standard
+                                      `assert` expressions when set
+                                      before `<assert.h>` is included.
+
+  Why not put a function call inside  The call may disappear in a release
+  `assert`?                           build.
+
+  What does `__builtin_ctz(0)` do?    Its behavior is undefined; guard
+                                      the zero case.
+
+  Are `likely` and `unlikely`         No; common GCC/Clang built-ins are
+  standard C?                         compiler extensions.
+
+  Is `__attribute__((packed))`        No; it is a compiler extension.
+  standard C?                         
+
+  Are C bit-fields portable for       No; layout details are
+  packet formats?                     implementation-defined.
+
+  Is `__VA_OPT__` available in C11?   No; it is standardized in C23.
+
+  Is `__COUNTER__` standard C?        No; it is a compiler extension.
+
+  Is `offsetof` standard?             Yes; it is declared in
+                                      `<stddef.h>`.
+
+  Is a macro always faster than an    No. Measure; modern compilers
+  inline function?                    inline small functions.
+  -----------------------------------------------------------------------
+
+------------------------------------------------------------------------
+
+# 11. Practical coding exercises
+
+Try implementing these without looking at the examples above.
+
+1.  Write `ARRAY_SIZE` and demonstrate why it fails on a pointer
+    parameter.
+2.  Write `BIT_U32(n)`, `SET_BIT`, `CLEAR_BIT`, and `TEST_BIT`; state
+    the valid range of `n`.
+3.  Write a safe IPv4 prefix-mask function for prefix lengths 0 through
+    32.
+4.  Write a `FIELD_GET` helper for a known register field and explain
+    the mask and shift.
+5.  Write a `container_of` example using a route entry that embeds a
+    list node.
+6.  Write a debug logging macro that supports both a format string alone
+    and a format string with arguments.
+7.  Write an X-macro list that generates an enum and a string table for
+    protocol states.
+8.  Explain why `MAX(i++, j++)` is unsafe as a general macro interface.
+9.  Explain why `#if sizeof(int) == 4` is invalid and replace it with
+    `_Static_assert`.
+10. Parse the first 20 bytes of an IPv4 header from a raw byte buffer
+    without reading beyond the available length.
+
+For every implementation, test: - Zero and maximum values. - Invalid
+shift counts. - Null pointers where applicable. - Side-effecting
+arguments. - Truncated packet buffers. - 32-bit and 64-bit builds where
+relevant. - GCC and Clang in the language modes used by the project.
+
+------------------------------------------------------------------------
+
+# 12. Recommended compiler checks
+
+For a GCC/Clang-based project, a useful starting point is:
+
+``` sh
+gcc -std=c11 -Wall -Wextra -Wpedantic -Wconversion \
+    -Wshadow -Wstrict-prototypes -O2 -c file.c
+
+clang -std=c11 -Wall -Wextra -Wpedantic -Wconversion \
+      -Wshadow -Wstrict-prototypes -O2 -c file.c
+```
+
+Some intentional compiler extensions will trigger pedantic diagnostics.
+Isolate and document those extensions rather than disabling warnings
+globally.
+
+Inspect preprocessed output:
+
+``` sh
+gcc -std=c11 -E file.c > file.i
+```
+
+For macro-heavy code, reviewing the `.i` output is often the fastest way
+to understand what the compiler actually sees.
+
+------------------------------------------------------------------------
+
+## Core principle to remember
+
+**A macro is a preprocessor tool, not a substitute for a C function.**
+Use it when preprocessing capabilities are needed. For ordinary
+computation, prefer type-safe functions---often `static inline`
+functions in headers. In packet-processing and ASIC-facing code,
+correctness of widths, byte order, alignment, bounds, and side effects
+matters more than saving a few lines of source code.
