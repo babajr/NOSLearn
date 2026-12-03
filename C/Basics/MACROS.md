@@ -1,5 +1,21 @@
 # C Macros Interview Guide
 
+## How to use this guide
+
+For every macro question, be prepared to explain:
+
+1.  **What problem does it solve?**
+2.  **What does the preprocessor do?**
+3.  **What exact tokens does the macro expand into?**
+4.  **What can go wrong?**
+5.  **Would an inline function, enum, `const` object, or ordinary
+    function be safer?**
+
+A macro is not a function. It performs preprocessing-token substitution.
+The compiler subsequently parses the expanded C program.
+
+------------------------------------------------------------------------
+
 # 1. Fundamentals
 
 ## 1.1 What is a macro, and when is it expanded?
@@ -80,34 +96,15 @@ as required by the preprocessing syntax.
 
 ## 1.3 Macro vs `const` vs `enum` vs `static inline`
 
-  ----------------------------------------------------------------------------------------------
-  Property                  `#define`      `const` object `enum`         `static inline`
-                                                          constant       function
-  ------------------------- -------------- -------------- -------------- -----------------------
-  C type checking           No             Yes            Integer        Yes
-                                                          constant       
-
-  Has an object address     No             Yes, if an     No             Function has an address
-                                           object is                     
-                                           defined                       
-
-  Usable in `#if`           Yes, if        No             No             No
-                            integer-like                                 
-                            replacement                                  
-
-  Usable in an integer      Often, if      Generally no   Yes            No
-  constant expression       replacement is in C                          
-                            suitable                                     
-
-  Function-like argument    Can happen     Not applicable Not applicable Once per parameter
-  evaluation                multiple times                               evaluation
-
-  Can perform token         Yes            No             No             No
-  pasting/stringification                                                
-
-  Can accept a type token   Yes            No             No             Type is part of
-                                                                         declaration/signature
-  ----------------------------------------------------------------------------------------------
+| Property | `#define` | `const` object | `enum` constant | `static inline` function |
+|---|---|---|---|---|
+| C type checking | No | Yes | Integer constant | Yes |
+| Has an object address | No | Yes, if an object is defined | No | Function has an address |
+| Usable in `#if` | Yes, if the replacement is a valid preprocessor integer expression | No | No | No |
+| Usable in an integer constant expression | Often, if the replacement is suitable | Generally no in C | Yes | No |
+| Function-like argument evaluation | Can happen multiple times | Not applicable | Not applicable | Each argument expression is evaluated once per parameter use in the function call |
+| Can perform token pasting/stringification | Yes | No | No | No |
+| Can accept a type token | Yes | No | No | The type must be part of the declaration/signature |
 
 Example:
 
@@ -279,7 +276,7 @@ features.
 
 ## 1.8 Can `#if` use `sizeof` or enum constants?
 
-No. `#if` is evaluated by the preprocessor, before C types and objects
+No. `#if` is evaluated by the preprocessor, before C types and objects
 are understood. It cannot evaluate `sizeof`, casts, or enum constants as
 C expressions.
 
@@ -2649,7 +2646,7 @@ count.
 
 ## 9.4 A packet fast path uses `likely()` and `PREFETCH()`. Are these always improvements?
 
-No. They are performance hints. Their usefulness depends on the traffic
+No. They are performance hints. Their usefulness depends on the traffic
 distribution, CPU microarchitecture, memory access pattern, compiler,
 and workload. Measure throughput, latency, cache misses, and CPU
 utilization with representative traffic. A hint that helps one ASIC host
@@ -2673,7 +2670,7 @@ choices. Use masks and shifts for portable parsing and serialization.
 
 ## 9.7 Should every macro in a packet-processing loop be kept for speed?
 
-No. First establish the performance requirement and measure the
+No. First establish the performance requirement and measure the
 bottleneck. Prefer inline functions for normal logic. Use macros for
 compile-time constants, type/token generation, call-site metadata, or
 other operations that genuinely require preprocessing.
@@ -2682,109 +2679,40 @@ other operations that genuinely require preprocessing.
 
 # 10. Rapid-fire interview answers
 
-  -----------------------------------------------------------------------
-  Question                            Concise answer
-  ----------------------------------- -----------------------------------
-  When are macros expanded?           During preprocessing, before normal
-                                      C compilation.
-
-  Does a macro have a C type or       No. It is a preprocessor
-  address?                            definition, not a C object or
-                                      function.
-
-  Does a function-like macro evaluate No. Each parameter occurrence can
-  arguments once?                     cause another evaluation.
-
-  Why parenthesize macro parameters?  To preserve intended operator
-                                      precedence after textual
-                                      substitution.
-
-  Why parenthesize the whole          So the expansion behaves as one
-  expression?                         expression in its caller's context.
-
-  Why use `do { } while (0)`?         To make a multi-statement macro
-                                      behave as one statement.
-
-  Should a macro definition include a Usually no; the call site supplies
-  trailing semicolon?                 it.
-
-  What does `#` do?                   Stringifies a macro argument
-                                      without expanding it first.
-
-  What does `##` do?                  Pastes preprocessing tokens into
-                                      one token.
-
-  Why use two-level stringification?  To expand the argument before the
-                                      inner macro stringifies it.
-
-  What is an X-macro?                 One list reused to generate
-                                      multiple related declarations or
-                                      tables.
-
-  Can `#if` evaluate `sizeof`?        No; it is a preprocessor
-                                      expression, not a C expression.
-
-  Can `#if` see enum constants?       No; enum identifiers are not
-                                      preprocessor macros.
-
-  `#ifdef F` vs `#if F`?              The former checks definition; the
-                                      latter checks the macro's integer
-                                      value.
-
-  What is the `ARRAY_SIZE` trap?      Array parameters are adjusted to
-                                      pointers.
-
-  What does `offsetof` return?        The byte offset of a member within
-                                      a structure.
-
-  What does `container_of` do?        Recovers the enclosing object from
-                                      a pointer to an embedded member.
-
-  Why use unsigned constants in bit   To avoid signed-shift overflow and
-  shifts?                             incorrect width behavior.
-
-  What must be true for the common    Alignment is nonzero and a power of
-  alignment mask formula?             two; overflow and types are
-                                      handled.
-
-  What is network byte order?         Big-endian byte order used for
-                                      multi-byte protocol fields.
-
-  What does `htons` do?               Converts a 16-bit host-order value
-                                      to network order.
-
-  Is `__func__` a macro?              No; it is a predefined
-                                      function-local identifier.
-
-  What does `NDEBUG` do?              It disables evaluation of standard
-                                      `assert` expressions when set
-                                      before `<assert.h>` is included.
-
-  Why not put a function call inside  The call may disappear in a release
-  `assert`?                           build.
-
-  What does `__builtin_ctz(0)` do?    Its behavior is undefined; guard
-                                      the zero case.
-
-  Are `likely` and `unlikely`         No; common GCC/Clang built-ins are
-  standard C?                         compiler extensions.
-
-  Is `__attribute__((packed))`        No; it is a compiler extension.
-  standard C?                         
-
-  Are C bit-fields portable for       No; layout details are
-  packet formats?                     implementation-defined.
-
-  Is `__VA_OPT__` available in C11?   No; it is standardized in C23.
-
-  Is `__COUNTER__` standard C?        No; it is a compiler extension.
-
-  Is `offsetof` standard?             Yes; it is declared in
-                                      `<stddef.h>`.
-
-  Is a macro always faster than an    No. Measure; modern compilers
-  inline function?                    inline small functions.
-  -----------------------------------------------------------------------
+| Question | Concise answer |
+|---|---|
+| When are macros expanded? | During preprocessing, before normal C compilation. |
+| Does a macro have a C type or address? | No. It is a preprocessor definition, not a C object or function. |
+| Does a function-like macro evaluate arguments once? | No. Each parameter occurrence can cause another evaluation. |
+| Why parenthesize macro parameters? | To preserve intended operator precedence after substitution. |
+| Why parenthesize the whole expression? | So the expansion behaves as one expression in its caller's context. |
+| Why use `do { } while (0)`? | To make a multi-statement macro behave as one statement. |
+| Should a macro definition include a trailing semicolon? | Usually no; the call site supplies it. |
+| What does `#` do? | Stringifies a macro argument without expanding it first. |
+| What does `##` do? | Pastes preprocessing tokens into one token. |
+| Why use two-level stringification? | To expand the argument before the inner macro stringifies it. |
+| What is an X-macro? | One list reused to generate multiple related declarations or tables. |
+| Can `#if` evaluate `sizeof`? | No; it is a preprocessor expression, not a C expression. |
+| Can `#if` see enum constants? | No; enum identifiers are not preprocessor macros. |
+| `#ifdef F` vs `#if F`? | The former checks whether `F` is defined; the latter evaluates its preprocessor integer value. |
+| What is the `ARRAY_SIZE` trap? | Array parameters are adjusted to pointers. |
+| What does `offsetof` return? | The byte offset of a member within a structure. |
+| What does `container_of` do? | Recovers the enclosing object from a pointer to an embedded member. |
+| Why use unsigned constants in bit shifts? | To avoid signed-shift problems and unintended width behavior. |
+| What must be true for the common alignment-mask formula? | Alignment is nonzero and a power of two; overflow and types must also be handled. |
+| What is network byte order? | Big-endian byte order used for multi-byte protocol fields. |
+| What does `htons` do? | Converts a 16-bit host-order value to network byte order. |
+| Is `__func__` a macro? | No; it is a predefined function-local identifier. |
+| What does `NDEBUG` do? | It disables evaluation of standard `assert` expressions when defined before `<assert.h>` is included. |
+| Why not put a function call inside `assert`? | The call may disappear in a build where `NDEBUG` is defined. |
+| What does `__builtin_ctz(0)` do? | Its behavior is undefined; guard the zero case. |
+| Are `likely` and `unlikely` standard C? | No; common GCC/Clang implementations use compiler extensions. |
+| Is `__attribute__((packed))` standard C? | No; it is a compiler extension. |
+| Are C bit-fields portable for packet formats? | No; layout details are implementation-defined. |
+| Is `__VA_OPT__` available in C11? | No; it is standardized in C23. |
+| Is `__COUNTER__` standard C? | No; it is a compiler extension. |
+| Is `offsetof` standard? | Yes; it is declared in `<stddef.h>`. |
+| Is a macro always faster than an inline function? | No. Measure; modern compilers can inline small functions. |
 
 ------------------------------------------------------------------------
 
